@@ -55,7 +55,10 @@ export async function main() {
   const manager = new PlatformBackend(config);
   reportPythonEnvironment(manager);
   const secret = ensureManagedFiles(manager.paths, process.env.CHATGPT2API_KEY || process.env.DSH_CHATGPT2API_KEY || '');
-  const web = createStandaloneServer({manager, secret, webPort: config.webPort});
+  // C2A_ADMIN_TOKEN pins the management token so a container restart does not
+  // invalidate the operator's bookmark; unset keeps the per-launch random token.
+  const adminToken = String(process.env.C2A_ADMIN_TOKEN || '').trim();
+  const web = createStandaloneServer({manager, secret, webPort: config.webPort, ...(adminToken ? {sessionToken: adminToken} : {})});
   let stopping = false, lastStatus = '', timer;
   const stop = async () => {
     if (stopping) return;

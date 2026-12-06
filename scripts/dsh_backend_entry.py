@@ -249,6 +249,59 @@ def text_input(value, depth=0) -> str:
     return ""
 
 
+INPUT_SAMPLE_BYTES = 64 * 1024
+
+
+def partial_multipart_fields(body: bytes, content_type: str) -> dict[str, str]:
+    """Read small text fields from a possibly truncated multipart window.
+
+    A request that uploads an image is far larger than the inspection budget, so
+    only the head and tail of the body are kept. Complete parts inside either
+    window are still useful: the image part is skipped, and a text value stops at
+    the next boundary marker even when the window ends first.
+    """
+    match = re.search(r"(?:^|;)\s*boundary=(?:\"([^\"]+)\"|([^;\s]+))", content_type, re.IGNORECASE)
+    if not match:
+        return {}
+    boundary = (match.group(1) or match.group(2)).encode("ascii", "ignore")
+    if not boundary or len(boundary) > 200:
+        return {}
+    fields: dict[str, str] = {}
+    for part in body.split(b"--" + boundary):
+        head, sep, value = part.partition(b"\r\n\r\n")
+        if not sep or len(head) > 8192:
+            continue
+        found = re.search(rb'(?im)^Content-Disposition:\s*form-data;\s*name="([a-zA-Z_]+)"', head)
+        if not found or b"filename=" in head.lower():
+            continue
+        name = found.group(1).decode("ascii")
+        if name not in ("prompt", "size", "model", "resolution", "imageTier", "aspect_ratio", "aspectRatio"):
+            continue
+        cut = value.find(b"\r\n--")
+        if cut >= 0:
+            value = value[:cut]
+        elif value.endswith(b"\r\n"):
+            value = value[:-2]
+        fields[name] = value.decode("utf-8", "replace")[:12000]
+    return fields
+
+
+def sampled_json_fields(body: bytes) -> dict[str, str]:
+    """Recover prompt/model text from a JSON body that was cut by the sample window."""
+    fields: dict[str, str] = {}
+    text = body.decode("utf-8", "replace")
+    for key in ("prompt", "model"):
+        found = re.search(r'"%s"\s*:\s*"((?:[^"\\]|\\.)*)"' % key, text)
+        if not found:
+            continue
+        raw = found.group(1)
+        try:
+            fields[key] = json.loads('"' + raw + '"')[:12000]
+        except (ValueError, TypeError):
+            fields[key] = raw[:12000]
+    return fields
+
+
 def request_fields(body, content_type):
     try:
         if content_type.split(";", 1)[0].strip().lower() == "multipart/form-data":
@@ -473,8 +526,8 @@ class RecordApiRequests:
                 "params": {"method": "POST", "path": scope["path"]}, "progress": {}, "result": None, "files": [],
                 "createdAt": now, "startedAt": now, "finishedAt": None, "error": "", "parentTaskId": None}
         store.save(task)
-        body = bytearray()
-        input_overflow = False
+        head = bytearray()
+        tail = bytearray()
         input_done = False
         disconnected = False
         completed = False
@@ -492,10 +545,19 @@ class RecordApiRequests:
             return value[:limit]
 
         def capture_input():
-            if input_overflow:
-                return
             try:
-                fields = request_fields(body, headers.get(b"content-type", b"").decode("latin1"))
+                content_type = headers.get(b"content-type", b"").decode("latin1")
+                head_bytes, tail_bytes = bytes(head), bytes(tail)
+                if content_type.split(";", 1)[0].strip().lower() == "multipart/form-data":
+                    # Merge both windows: a field may sit before or after the upload.
+                    fields = {**partial_multipart_fields(head_bytes, content_type),
+                              **partial_multipart_fields(tail_bytes, content_type)}
+                else:
+                    try:
+                        parsed = json.loads(head_bytes)
+                        fields = parsed if isinstance(parsed, dict) else {}
+                    except (ValueError, UnicodeDecodeError, RecursionError):
+                        fields = sampled_json_fields(head_bytes + b"\n" + tail_bytes)
                 if summary.images and isinstance(fields.get("tools"), list) and any(isinstance(tool, dict) and tool.get("type") == "image_generation" for tool in fields["tools"]):
                     summary.body_limit = MAX_BUFFER_BYTES
                 model = fields.get("model")
@@ -512,21 +574,23 @@ class RecordApiRequests:
                 pass
 
         async def tracked_receive():
-            nonlocal input_overflow, input_done, disconnected
+            nonlocal input_done, disconnected
             message = await receive()
             if message["type"] == "http.disconnect":
                 disconnected = True
             if message["type"] == "http.request" and not input_done:
                 chunk = message.get("body", b"")
-                if len(body) + len(chunk) > MAX_ANALYSIS_BYTES:
-                    input_overflow = True
-                    body.clear()
-                elif not input_overflow:
-                    body.extend(chunk)
+                # Keep both ends: upload fields usually precede the file, but some
+                # clients send them after it, and neither window holds the image.
+                if chunk:
+                    if len(head) < INPUT_SAMPLE_BYTES:
+                        head.extend(chunk[:INPUT_SAMPLE_BYTES - len(head)])
+                    tail.extend(chunk)
+                    if len(tail) > INPUT_SAMPLE_BYTES:
+                        del tail[:len(tail) - INPUT_SAMPLE_BYTES]
                 if not message.get("more_body", False):
                     input_done = True
                     capture_input()
-                    body.clear()
                     store.save(task)
             return message
 

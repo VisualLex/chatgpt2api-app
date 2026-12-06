@@ -9,7 +9,7 @@ import {ADMIN_ROUTE} from '../lib/admin-route.js';
 
 const SECRET = 'backend-admin-secret-never-for-the-browser';
 
-async function fixture(t, {adminFetch} = {}) {
+async function fixture(t, {adminFetch, sessionToken} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-web-test-'));
   const webRoot = path.join(root, 'web');
   fs.mkdirSync(path.join(webRoot, 'vendor'), {recursive:true});
@@ -38,7 +38,7 @@ async function fixture(t, {adminFetch} = {}) {
     requests.push({method:request.method,headers:Object.fromEntries(request.headers),body:await request.json()});
     return adminFetch ? adminFetch(request) : Response.json({items:[{ref:'redacted-account-reference',email:'test@example.com'}]});
   }};
-  const app = createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,adminRoute});
+  const app = createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,adminRoute,...(sessionToken?{sessionToken}:{})});
   let address;
   try { address = await app.listen(); } catch (error) { fs.rmSync(root,{recursive:true,force:true}); throw error; }
   t.after(async()=>{await app.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -99,6 +99,33 @@ test('independent management starts without DSH and requires its own browser ses
   assert.ok(!cookie.includes(SECRET));
   const authenticated = await f.request('/api/session',{cookie});
   assert.deepEqual(await authenticated.json(),{authenticated:true});
+});
+
+test('an operator-supplied management token survives restarts of the process',async t=>{
+  const f = await fixture(t,{sessionToken:'1594959462'});
+  assert.equal(f.token,'1594959462','the login link carries the configured token');
+  assert.equal(f.app.sessionToken,'1594959462');
+  const {cookie,setCookie} = await f.login();
+  assert.ok(!cookie.includes('1594959462'),'the session cookie never contains the management token');
+  assert.match(setCookie,/HttpOnly/i);
+  assert.deepEqual(await (await f.request('/api/session',{cookie})).json(),{authenticated:true});
+  // A second process with the same setting accepts the same token and rejects others.
+  const again = await fixture(t,{sessionToken:'1594959462'});
+  assert.equal(again.token,'1594959462');
+  const wrong = await again.request('/api/session',{method:'POST',origin:again.url,body:{token:'1594959463'}});
+  assert.equal(wrong.status,401);
+});
+
+test('a supplied management token must be long enough and differ from the backend key',async t=>{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-token-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const webRoot = path.join(root, 'web');
+  fs.mkdirSync(webRoot, {recursive:true});
+  const manager = {baseUrl:'http://127.0.0.1:38650', paths:{root:path.join(root, 'data')}, status:()=>({managed:true}), async start(){}, async stop(){}};
+  for (const sessionToken of ['1234567', SECRET]) {
+    assert.throws(()=>createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,sessionToken}),/管理会话口令无效/);
+  }
+  assert.throws(()=>createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,sessionToken:'x'.repeat(201)}),/管理会话口令无效/);
 });
 
 test('login rejects missing/foreign origins and incorrect launch tokens',async t=>{

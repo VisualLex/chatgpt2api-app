@@ -424,6 +424,36 @@ class ApiHistoryTest(unittest.TestCase):
         self.assertEqual(task["params"]["prompt"], "paint a lake")
         self.assertNotIn("private-", json.dumps(task))
 
+    def test_large_multipart_upload_still_records_prompt_and_model(self):
+        image = b"\x89PNG\r\n\x1a\n" + b"x" * (3 * 1024 * 1024)
+        body = (b'--big\r\nContent-Disposition: form-data; name="prompt"\r\n\r\na red apple\r\n'
+                b'--big\r\nContent-Disposition: form-data; name="model"\r\n\r\ngpt-image-2\r\n'
+                b'--big\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n'
+                + image + b'\r\n--big--\r\n')
+        self.invoke(self.response_app(), body, path="/v1/images/edits", content_type="multipart/form-data; boundary=big")
+        task = self.records()[0]
+        self.assertEqual(task["params"]["prompt"], "a red apple")
+        self.assertEqual(task["params"]["model"], "gpt-image-2")
+
+    def test_multipart_fields_after_a_large_upload_are_still_recorded(self):
+        image = b"\x89PNG\r\n\x1a\n" + b"y" * (3 * 1024 * 1024)
+        body = (b'--late\r\nContent-Disposition: form-data; name="image"; filename="a.png"\r\nContent-Type: image/png\r\n\r\n'
+                + image + b'\r\n'
+                b'--late\r\nContent-Disposition: form-data; name="prompt"\r\n\r\na blue square\r\n'
+                b'--late--\r\n')
+        self.invoke(self.response_app(), body, path="/v1/images/edits", content_type="multipart/form-data; boundary=late")
+        task = self.records()[0]
+        self.assertEqual(task["params"]["prompt"], "a blue square")
+
+    def test_json_with_embedded_image_still_records_prompt(self):
+        encoded = "A" * (2 * 1024 * 1024)
+        body = json.dumps({"model": "gpt-image-2", "prompt": "a green leaf", "image": "data:image/png;base64," + encoded}).encode()
+        self.invoke(self.response_app(), body, path="/v1/images/edits")
+        task = self.records()[0]
+        self.assertEqual(task["params"]["prompt"], "a green leaf")
+        self.assertEqual(task["params"]["model"], "gpt-image-2")
+        self.assertNotIn(encoded[:64], json.dumps(task))
+
     def test_stream_chunks_forward_immediately_and_capture_numeric_usage(self):
         chunks = [b'data: {"choices":[{"delta":{"content":"private-answer"}}]}\n\n',
                   b'data: {"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"password":"private-secret"}}\n\n',
@@ -527,10 +557,12 @@ class ApiHistoryTest(unittest.TestCase):
             result = self.invoke(application, chunks=[{"type": "http.request", "body": body[:17], "more_body": True},
                                                       {"type": "http.request", "body": body[17:], "more_body": False}])
             self.assertEqual(result[-1]["body"], body)
-        self.assertTrue(all("prompt" not in task["params"] for task in self.records()))
+        # Record order is not creation order, so compare the set of captured lengths.
+        lengths = sorted(len(task["params"].get("prompt", "")) for task in self.records())
+        self.assertEqual(lengths, [0, 12000], "invalid JSON keeps no prompt; a large one is truncated, not dropped")
         body = json.dumps({"prompt": "long" * 5000, "model": "m" * 1000}).encode()
         self.invoke(application, body)
-        task = next(task for task in self.records() if "prompt" in task["params"])
+        task = next(task for task in self.records() if task["params"].get("model"))
         self.assertEqual(len(task["params"]["prompt"]), 12000)
         self.assertEqual(len(task["params"]["model"]), 80)
         self.assertLessEqual(len(task["summary"]), 300)
