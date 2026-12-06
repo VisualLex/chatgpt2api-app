@@ -113,7 +113,8 @@ function App() {
         h('input', {id: 'login-token', type: 'password', value: token, onChange: event => setToken(event.target.value), autoComplete: 'off', spellCheck: false, required: true}),
         h('button', {type: 'submit', disabled: busy || !token.trim()}, busy ? '验证中…' : '打开管理页面')),
       message ? h('p', {className: 'shell-error', role: 'alert'}, message) : null,
-      h('p', {className: 'entry-note'}, '口令随程序重启更新，仅用于本机管理会话。第三方客户端使用在「API 接入」创建的用户 Key。')));
+      h('p', {className: 'entry-note'}, '管理口令由启动配置决定（未配置时每次重启随机生成），仅用于本机管理会话。第三方客户端使用在「API 接入」创建的用户 Key。'),
+      h('p', {className: 'entry-note'}, '只想生成图片？', h('a', {href: '/'}, '返回访客页面'), '，无需口令，每天有固定张数。')));
 
   const ready = runtime?.phase === 'ready';
   const failed = ['error', 'stopped', 'disabled'].includes(runtime?.phase);

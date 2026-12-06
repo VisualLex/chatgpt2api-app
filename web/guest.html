@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <title>图像生成 · 访客</title>
+    <link rel="icon" type="image/svg+xml" href="/logo.svg">
+    <link rel="stylesheet" href="/guest.css">
+  </head>
+  <body>
+    <main class="g-wrap">
+      <header class="g-head">
+        <h1>图像生成</h1>
+        <p class="g-sub">无需登录即可试用。每位访客每天有固定张数，额度按访问地址计算。</p>
+      </header>
+
+      <section class="g-card">
+        <label class="g-label" for="prompt">提示词</label>
+        <textarea id="prompt" rows="4" maxlength="2000" placeholder="例如：雨后的山谷，纵深构图，柔光"></textarea>
+
+        <div class="g-row">
+          <label class="g-field">
+            <span>模型</span>
+            <select id="model">
+              <option value="gpt-image-2">gpt-image-2</option>
+              <option value="gpt-image-2.6">gpt-image-2.6</option>
+            </select>
+          </label>
+          <label class="g-field">
+            <span>尺寸</span>
+            <select id="size">
+              <option value="auto">自动</option>
+              <option value="1024x1024">1024 × 1024</option>
+              <option value="1536x1024">1536 × 1024</option>
+              <option value="1024x1536">1024 × 1536</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="g-label" for="image">参考图片（可选，最多 4 张，PNG/JPEG/WebP，每张 6MB）</label>
+        <input id="image" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+        <p id="files-note" class="g-hint">未选择参考图片，将直接按提示词生成</p>
+        <div id="files" class="g-files"></div>
+
+        <div class="g-row g-actions">
+          <button id="generate" type="button" class="g-btn g-primary">生成一张图片</button>
+          <span id="quota" class="g-quota" role="status">正在读取额度…</span>
+        </div>
+        <p id="message" class="g-message" role="alert" hidden></p>
+      </section>
+
+      <section class="g-card" id="result-card" hidden>
+        <h2 class="g-h2">本次结果</h2>
+        <div id="result"></div>
+      </section>
+
+      <section class="g-card">
+        <div class="g-row g-between">
+          <h2 class="g-h2">本机记录</h2>
+          <button id="clear" type="button" class="g-btn">清空本机记录</button>
+        </div>
+        <p class="g-hint">只保存在这台设备的浏览器里，看不到其他人或管理员的记录。</p>
+        <div id="history" class="g-history"></div>
+      </section>
+      <dialog id="detail" class="g-dialog" aria-labelledby="detail-title">
+        <div class="g-dialog-head">
+          <h2 id="detail-title">记录详情</h2>
+          <button id="detail-close" type="button" class="g-btn">关闭</button>
+        </div>
+        <div id="detail-body" class="g-dialog-body"></div>
+      </dialog>
+    </main>
+    <script type="module" src="/guest.js"></script>
+  </body>
+</html>

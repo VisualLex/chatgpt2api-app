@@ -9,7 +9,7 @@ import {ADMIN_ROUTE} from '../lib/admin-route.js';
 
 const SECRET = 'backend-admin-secret-never-for-the-browser';
 
-async function fixture(t, {adminFetch} = {}) {
+async function fixture(t, {adminFetch, sessionToken} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-web-test-'));
   const webRoot = path.join(root, 'web');
   fs.mkdirSync(path.join(webRoot, 'vendor'), {recursive:true});
@@ -20,6 +20,11 @@ async function fixture(t, {adminFetch} = {}) {
     'dashboard.js':'export const dashboard = true;',
     'dashboard.css':'body { margin: 0; }',
     'logo.svg':'<svg xmlns="http://www.w3.org/2000/svg"><title>ChatGPT2API</title></svg>',
+    'guest.html':'<!doctype html><title>Guest</title><script type="module" src="/guest.js"></script>',
+    'guest.js':'export const guest = true;',
+    'guest.css':'body { margin: 0; }',
+    'guest-wait.js':'export const wait = true;',
+    'guest-files.js':'export const files = true;',
     'private.svg':'<svg xmlns="http://www.w3.org/2000/svg"><title>Private</title></svg>',
     'vendor/preact.mjs':'export const preact = true;',
     '.env':'PRIVATE_WEB_FILE=never-publish',
@@ -38,7 +43,10 @@ async function fixture(t, {adminFetch} = {}) {
     requests.push({method:request.method,headers:Object.fromEntries(request.headers),body:await request.json()});
     return adminFetch ? adminFetch(request) : Response.json({items:[{ref:'redacted-account-reference',email:'test@example.com'}]});
   }};
-  const app = createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,adminRoute});
+  const sharedFiles=new Map();
+  const executed=[];
+  Object.assign(adminRoute,{execute:async payload=>{executed.push(payload);return {task:{id:'44444444-4444-4444-8444-444444444444'}}},taskHistory:{file(id){const entry=sharedFiles.get(id);if(!entry){const error=new Error('图片不存在');error.status=404;throw error}return entry;},get(id){if(!String(id).startsWith('4444'))throw new Error('任务不存在');return {id,type:'image',status:'succeeded',createdAt:new Date().toISOString(),files:[{id:'22222222-2222-4222-8222-222222222222',mimeType:'image/png',size:10,role:'result'}]};}}});
+  const app = createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,adminRoute,...(sessionToken?{sessionToken}:{})});
   let address;
   try { address = await app.listen(); } catch (error) { fs.rmSync(root,{recursive:true,force:true}); throw error; }
   t.after(async()=>{await app.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -59,7 +67,7 @@ async function fixture(t, {adminFetch} = {}) {
     assert.ok(setCookie);
     return {cookie:setCookie.split(';')[0],setCookie,response};
   }
-  return {app,url,token,manager,requests,request,login,root,webRoot,get starts(){return starts;}};
+  return {app,url,token,manager,requests,request,login,root,webRoot,sharedFiles,executed,get starts(){return starts;}};
 }
 
 function rawRequest(url, {pathname='/',method='GET',headers={},body}={}) {
@@ -99,6 +107,33 @@ test('independent management starts without DSH and requires its own browser ses
   assert.ok(!cookie.includes(SECRET));
   const authenticated = await f.request('/api/session',{cookie});
   assert.deepEqual(await authenticated.json(),{authenticated:true});
+});
+
+test('an operator-supplied management token survives restarts of the process',async t=>{
+  const f = await fixture(t,{sessionToken:'unit-test-token'});
+  assert.equal(f.token,'unit-test-token','the login link carries the configured token');
+  assert.equal(f.app.sessionToken,'unit-test-token');
+  const {cookie,setCookie} = await f.login();
+  assert.ok(!cookie.includes('unit-test-token'),'the session cookie never contains the management token');
+  assert.match(setCookie,/HttpOnly/i);
+  assert.deepEqual(await (await f.request('/api/session',{cookie})).json(),{authenticated:true});
+  // A second process with the same setting accepts the same token and rejects others.
+  const again = await fixture(t,{sessionToken:'unit-test-token'});
+  assert.equal(again.token,'unit-test-token');
+  const wrong = await again.request('/api/session',{method:'POST',origin:again.url,body:{token:'1594959463'}});
+  assert.equal(wrong.status,401);
+});
+
+test('a supplied management token must be long enough and differ from the backend key',async t=>{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-token-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const webRoot = path.join(root, 'web');
+  fs.mkdirSync(webRoot, {recursive:true});
+  const manager = {baseUrl:'http://127.0.0.1:38650', paths:{root:path.join(root, 'data')}, status:()=>({managed:true}), async start(){}, async stop(){}};
+  for (const sessionToken of ['1234567', SECRET]) {
+    assert.throws(()=>createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,sessionToken}),/管理会话口令无效/);
+  }
+  assert.throws(()=>createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,sessionToken:'x'.repeat(201)}),/管理会话口令无效/);
 });
 
 test('login rejects missing/foreign origins and incorrect launch tokens',async t=>{
@@ -266,4 +301,90 @@ test('retry keeps an already-ready backend running without starting another proc
   const response=await f.request('/api/runtime/retry',{method:'POST',cookie,origin:f.url,body:{}});
   assert.equal(response.status,202);
   assert.equal(f.starts,0);
+});
+
+test('a task image is reachable through an unguessable public link',async t=>{
+  const f = await fixture(t);
+  const id = '30000000-0000-4000-8000-000000000001';
+  const bytes = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  f.sharedFiles.set(id, {mimeType:'image/png', data:bytes});
+  const link = await f.request('/f/' + id + '.png');
+  assert.equal(link.status, 200);
+  assert.equal(link.headers.get('content-type'), 'image/png');
+  assert.equal(link.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(link.headers.get('x-content-type-options'), 'nosniff');
+  assert.deepEqual(Buffer.from(await link.arrayBuffer()), bytes);
+  const head = await f.request('/f/' + id + '.png', {method:'HEAD'});
+  assert.equal(head.status, 200);
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  // Unknown or malformed ids never scan the disk, and writes are refused.
+  assert.equal((await f.request('/f/30000000-0000-4000-8000-000000000002.png')).status, 404);
+  assert.equal((await f.request('/f/not-a-file.png')).status, 404);
+  assert.equal((await f.request('/f/' + id + '.png', {method:'POST'})).status, 405);
+  // The link works without a session, which is the point of a share link.
+  assert.equal((await f.request('/api/runtime')).status, 401);
+});
+
+test('the admin route exposes the task history that public links resolve through',async t=>{
+  const {createAdminRoute} = await import('../lib/admin-route.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-route-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const route = createAdminRoute({_adminKey:'route-secret', baseUrl:'http://127.0.0.1:38650', manager:{paths:{root}}}, {secret:'route-secret'});
+  assert.ok(route.taskHistory, 'the standalone server needs this to serve /f/ links');
+  assert.equal(typeof route.taskHistory.file, 'function');
+});
+
+test('guests can generate and see only their own tasks',async t=>{
+  const previous = process.env.C2A_GUEST_DAILY_LIMIT;
+  process.env.C2A_GUEST_DAILY_LIMIT = '2';
+  t.after(()=>{ if (previous === undefined) delete process.env.C2A_GUEST_DAILY_LIMIT; else process.env.C2A_GUEST_DAILY_LIMIT = previous; });
+  const f = await fixture(t);
+  const page = await f.request('/guest');
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /Guest/);
+  assert.equal((await f.request('/guest.js')).status, 200);
+  assert.equal((await f.request('/guest-wait.js')).status, 200, 'the wait-time helper is served');
+  assert.equal((await f.request('/guest-files.js')).status, 200, 'the upload helper is served');
+
+  const quota = await f.request('/guest-api/quota', {headers:{'X-Real-IP':'198.51.100.4'}});
+  assert.equal(quota.status, 200);
+  assert.equal((await quota.json()).quota.limit, 2);
+
+  const first = await f.request('/guest-api/generate', {method:'POST', headers:{'X-Real-IP':'198.51.100.4'}, body:{prompt:'一只猫'}});
+  assert.equal(first.status, 200);
+  const taskId = (await first.json()).taskId;
+  assert.equal(f.executed.length, 1);
+  assert.equal(f.executed[0].path, '/local/tasks');
+  assert.equal(f.executed[0].body.params.prompt, '一只猫');
+
+  const mine = await f.request('/guest-api/tasks/' + taskId, {headers:{'X-Real-IP':'198.51.100.4'}});
+  assert.equal(mine.status, 200);
+  const stranger = await f.request('/guest-api/tasks/' + taskId, {headers:{'X-Real-IP':'198.51.100.5'}});
+  assert.equal(stranger.status, 404);
+
+  // The third attempt hits the daily cap and never reaches the task queue.
+  await f.request('/guest-api/generate', {method:'POST', headers:{'X-Real-IP':'198.51.100.4'}, body:{prompt:'第二次'}});
+  const blocked = await f.request('/guest-api/generate', {method:'POST', headers:{'X-Real-IP':'198.51.100.4'}, body:{prompt:'第三次'}});
+  assert.equal(blocked.status, 429);
+  assert.equal(f.executed.length, 2);
+
+  // Guest access never unlocks the management surface.
+  assert.equal((await f.request('/api/runtime')).status, 401);
+  assert.equal((await f.request(ADMIN_ROUTE, {method:'POST', body:{path:'/local/gallery'}})).status, 401);
+});
+
+test('the public root is the guest console and /admin keeps the token entry',async t=>{
+  const f = await fixture(t);
+  const root = await f.request('/');
+  assert.equal(root.status, 200);
+  assert.match(await root.text(), /Guest/, 'the bare domain serves the guest page');
+  const alias = await f.request('/index.html');
+  assert.match(await alias.text(), /Guest/, 'the index alias does not expose the panel');
+  const admin = await f.request('/admin');
+  assert.equal(admin.status, 200);
+  const body = await admin.text();
+  assert.match(body, /Independent dashboard/, '/admin serves the management shell');
+  assert.ok(!body.includes(f.token), 'the admin page never embeds the session token');
+  // The management shell still requires a session for its API.
+  assert.equal((await f.request('/api/runtime')).status, 401);
 });
