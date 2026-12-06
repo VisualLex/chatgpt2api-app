@@ -106,7 +106,7 @@ const INPUT_FILE_ID='20000000-0000-4000-8000-000000000001';
 const OUTPUT_FILE_ID='30000000-0000-4000-8000-000000000001';
 const PIXEL_PNG='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
 const flushPanel=()=>new Promise(resolve=>setImmediate(resolve));
-function taskPanel(handle){
+function taskPanel(handle,globals={}){
   const requests=[];
   const ui=loadPanel({
     File,atob,
@@ -117,7 +117,8 @@ function taskPanel(handle){
       const response=await handle(request);
       if(response===undefined)throw Error('Unexpected task request: '+request.method+' '+request.path);
       return response instanceof Response?response:Response.json(response);
-    }
+    },
+    ...globals
   });
   ui.mount();return {ui,requests};
 }
@@ -456,6 +457,131 @@ test('image generation submits a durable task and returns while the task is stil
   assert.ok(findButton(ui,'查看任务'));
 });
 
+function referenceFiles(ui,files){
+  ui.find(ui.render(),node=>node.type==='input'&&node.props['aria-label']==='参考图片').props.onChange({target:{files}});
+  return ui.render();
+}
+function referenceEffect(ui){
+  ui.render();
+  const effect=ui.effects().find(entry=>entry.deps?.length===2&&Array.isArray(entry.deps[0]));
+  assert.ok(effect,'reference previews have an effect that owns their object URLs');
+  return effect.fn();
+}
+function referenceButton(ui,index=1,tree=ui.render()){
+  const button=ui.find(tree,node=>node.type==='button'&&node.props['aria-label']?.startsWith('预览参考图 '+index+'：'));
+  assert.ok(button,'reference thumbnail opens a preview');
+  return button;
+}
+function referenceUrls(){
+  const created=[],revoked=[];
+  return {created,revoked,URL:class extends URL{
+    static createObjectURL(file){const url='blob:reference-'+created.length;created.push({file,url});return url}
+    static revokeObjectURL(url){revoked.push(url)}
+  }};
+}
+
+test('reference thumbnails preserve order and open an accessible dismissible full preview without uploading',()=>{
+  const urls=referenceUrls(),{ui,requests}=taskPanel(()=>undefined,{URL:urls.URL});
+  clickButton(ui,'图片生成');
+  const files=[new File(['first'],'first.png',{type:'image/png'}),new File(['second'],'second.webp',{type:'image/webp'})];
+  referenceFiles(ui,files);const cleanup=referenceEffect(ui);
+  assert.deepEqual(urls.created.map(item=>item.file),files);
+  for(let index=0;index<files.length;index++){
+    const button=referenceButton(ui,index+1);
+    assert.equal(button.props.type,'button');
+    assert.equal(ui.find(button,node=>node.type==='img').props.src,urls.created[index].url);
+    button.props.onClick();
+    const modal=dialog(ui);
+    assert.equal(modal.props['aria-modal'],'true');
+    assert.equal(modal.props['aria-labelledby'],'c2a-reference-preview-title');
+    assert.equal(ui.find(modal,node=>node.type==='img').props.src,urls.created[index].url);
+    assert.match(ui.text(modal),new RegExp(files[index].name));
+    modal.props.onClick({target:{},currentTarget:{}});
+    assert.ok(dialog(ui),'content clicks keep the preview open');
+    modal.props.onCancel({preventDefault(){}});
+    assert.equal(dialog(ui),undefined);
+  }
+  referenceButton(ui).props.onClick();
+  const backdrop={};dialog(ui).props.onClick({target:backdrop,currentTarget:backdrop});
+  assert.equal(dialog(ui),undefined);
+  referenceButton(ui).props.onClick();clickButton(ui,'关闭');
+  assert.equal(dialog(ui),undefined);
+  assert.equal(requests.length,0,'local selection and preview do not send network requests');
+  cleanup();assert.deepEqual(urls.revoked,urls.created.map(item=>item.url));
+});
+
+test('reference URLs are cleaned up on replacement and unmount and rebuilt from persistent files',()=>{
+  const urls=referenceUrls(),{ui}=taskPanel(()=>undefined,{URL:urls.URL});
+  clickButton(ui,'图片生成');
+  const first=new File(['first'],'first.png',{type:'image/png'}),second=new File(['second'],'second.png',{type:'image/png'});
+  referenceFiles(ui,[first]);let cleanup=referenceEffect(ui);
+  referenceButton(ui).props.onClick();
+  referenceFiles(ui,[second]);
+  assert.equal(dialog(ui),undefined,'replacement hides stale preview even before effects run');
+  assert.equal(ui.find(ui.render(),node=>node.type==='img'&&node.props.src===urls.created[0].url),undefined);
+  cleanup();cleanup=referenceEffect(ui);
+  assert.equal(urls.revoked[0],urls.created[0].url);
+  referenceButton(ui).props.onClick();clickButton(ui,'号池管理');
+  assert.equal(dialog(ui),undefined,'leaving image page closes the preview');
+  cleanup();referenceEffect(ui);
+  clickButton(ui,'图片生成');cleanup=referenceEffect(ui);
+  assert.match(referenceButton(ui).props['aria-label'],/second.png/);
+  assert.equal(dialog(ui),undefined,'returning does not reopen the preview');
+  referenceButton(ui).props.onClick();cleanup();ui.mount();cleanup=referenceEffect(ui);
+  assert.equal(dialog(ui),undefined,'remount preserves files, not the open dialog');
+  assert.equal(urls.created.at(-1).file,second);
+  assert.equal(ui.find(referenceButton(ui),node=>node.type==='img').props.src,urls.created.at(-1).url);
+  cleanup();cleanup=referenceEffect(ui); // Strict Mode effect cleanup/setup recreates usable URLs.
+  assert.equal(ui.find(referenceButton(ui),node=>node.type==='img').props.src,urls.created.at(-1).url);
+  referenceFiles(ui,[]);cleanup();cleanup=referenceEffect(ui);
+  assert.equal(ui.find(ui.render(),node=>node.type==='img'&&node.props.src?.startsWith('blob:reference-')),undefined);
+  cleanup?.();
+  assert.deepEqual(urls.revoked,urls.created.map(item=>item.url));
+});
+
+test('reference preview failures retain files and clean up only owned URLs',()=>{
+  const urls=referenceUrls();
+  class PreviewURL extends urls.URL{
+    static createObjectURL(file){if(file.name==='unavailable.png')throw Error('URL unavailable');return super.createObjectURL(file)}
+  }
+  const {ui,requests}=taskPanel(()=>undefined,{URL:PreviewURL});
+  clickButton(ui,'图片生成');
+  const files=['unavailable.png','broken.png','full.png','valid.png'].map(name=>new File(['image'],name,{type:'image/png'}));
+  referenceFiles(ui,files);const cleanup=referenceEffect(ui);
+  assert.equal(referenceButton(ui,1).props.disabled,true);
+  assert.match(ui.text(referenceButton(ui,1)),/预览加载失败/);
+  ui.find(referenceButton(ui,2),node=>node.type==='img').props.onError();
+  assert.equal(referenceButton(ui,2).props.disabled,true);
+  referenceButton(ui,3).props.onClick();
+  ui.find(dialog(ui),node=>node.type==='img').props.onError();
+  assert.match(ui.text(ui.find(dialog(ui),node=>node.props.role==='alert')),/预览加载失败/);
+  assert.equal(referenceButton(ui,3).props.disabled,true);
+  dialog(ui).props.onCancel({preventDefault(){}});
+  assert.match(ui.text(ui.render()),/已选择 4 张参考图/);
+  referenceButton(ui,4).props.onClick();
+  assert.equal(ui.find(dialog(ui),node=>node.type==='img').props.alt,'valid.png');
+  assert.equal(requests.length,0);
+  cleanup();
+  assert.equal(urls.created.length,3);
+  assert.deepEqual(urls.revoked,urls.created.map(item=>item.url));
+});
+
+test('reference preview preserves four-file, size and GIF validation',async()=>{
+  const {ui,requests}=taskPanel(()=>undefined,{URL:referenceUrls().URL});
+  clickButton(ui,'图片生成');
+  const small=new File(['image'],'small.png',{type:'image/png'});
+  referenceFiles(ui,Array(5).fill(small));let cleanup=referenceEffect(ui);
+  await findButton(ui,'生成一张图片').props.onClick();
+  assert.match(ui.text(ui.render()),/最多选择 4 张参考图/);cleanup();
+  referenceFiles(ui,[new File([new Uint8Array(12*1024*1024+1)],'large.png',{type:'image/png'})]);cleanup=referenceEffect(ui);
+  await findButton(ui,'生成一张图片').props.onClick();
+  assert.match(ui.text(ui.render()),/每张参考图不得超过 12 MB/);cleanup();
+  referenceFiles(ui,[small]);cleanup=referenceEffect(ui);setCheckbox(ui,'动图 GIF');
+  await findButton(ui,'生成 GIF 动画').props.onClick();
+  assert.match(ui.text(ui.render()),/请移除参考图片/);
+  assert.equal(requests.length,0);cleanup();
+});
+
 test('history filters and pagination load the selected server-side task page',async()=>{
   const jobs=Array.from({length:12},(_,i)=>taskRecord({id:`10000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`,summary:'历史图片 '+(i+1)}));
   const {ui,requests}=taskPanel(request=>{
@@ -562,23 +688,106 @@ test('image API history details preview and download the saved result',async()=>
 });
 
 test('reuse restores image parameters and reference files without generating another task',async()=>{
+  const urls=referenceUrls();
   const reference={id:INPUT_FILE_ID,mimeType:'image/png',size:64,role:'input'};
   const task=taskRecord({params:{prompt:'参考图里的猫改成水彩风',model:'gpt-image-2',resolution:'2k',referenceFiles:[reference]}});
   const {ui,requests}=taskPanel(request=>{
     if(request.path.startsWith('/local/tasks?'))return {items:[task],total:1,page:1,pageSize:10,pageCount:1};
     if(request.path==='/local/tasks/'+task.id)return {task};
     if(request.path==='/local/task-files/'+INPUT_FILE_ID)return {id:INPUT_FILE_ID,mimeType:'image/png',b64_json:PIXEL_PNG};
-  });
+  },{URL:urls.URL});
   await showTaskHistory(ui);clickButton(ui,'详情');await flushPanel();
   await findButton(ui,'沿用参数',dialog(ui)).props.onClick();
   const tree=ui.render();
   assert.equal(dialog(ui,tree),undefined);
   assert.equal(ui.find(tree,node=>node.type==='textarea'&&node.props['aria-label']==='提示词').props.value,task.params.prompt);
   assert.equal(ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='生成模型').props.value,'gpt-image-2');
-  assert.equal(ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='分辨率档位').props.value,'2k');
+  assert.equal(ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='分辨率偏好').props.value,'2k');
   assert.match(ui.text(tree),/已选择 1 张参考图/);
+  const cleanup=referenceEffect(ui);
+  assert.equal(urls.created[0].file.type,'image/png');
+  referenceButton(ui).props.onClick();
+  assert.equal(ui.find(dialog(ui),node=>node.type==='img').props.src,urls.created[0].url);
+  cleanup();
   assert.equal(requests.filter(request=>request.method==='POST').length,0,'reusing only fills the form until the user submits it');
 });
+
+test('result continuation replaces original references and only fills the image editor',async()=>{
+  const urls=referenceUrls();
+  const output={id:OUTPUT_FILE_ID,mimeType:'image/png',size:68,role:'result'};
+  const task=taskRecord({params:{prompt:'让这只猫坐下来 16:9',model:'gpt-image-2.6',resolution:'2k',referenceFiles:[{id:INPUT_FILE_ID,role:'input'}]},result:{files:[output]}});
+  const {ui,requests}=taskPanel(request=>{
+    if(request.path.startsWith('/local/tasks?'))return {items:[task],total:1,page:1,pageSize:10,pageCount:1};
+    if(request.path==='/local/tasks/'+TASK_ID)return {task};
+    if(request.path.startsWith('/local/task-files/'))return {mimeType:'image/png',b64_json:PIXEL_PNG};
+  },{URL:urls.URL});
+  await showTaskHistory(ui);clickButton(ui,'详情');await flushPanel();
+  await findButton(ui,'用此结果继续生图',dialog(ui)).props.onClick();
+  const tree=ui.render();
+  assert.equal(dialog(ui),undefined);
+  assert.equal(ui.find(tree,n=>n.type==='textarea'&&n.props['aria-label']==='提示词').props.value,task.params.prompt);
+  assert.match(ui.text(tree),/已选择 1 张参考图/);
+  const cleanup=referenceEffect(ui);
+  assert.match(urls.created[0].file.name,new RegExp(OUTPUT_FILE_ID));
+  assert.equal(urls.created[0].file.size,Buffer.from(PIXEL_PNG,'base64').length);
+  cleanup();
+  assert.equal(requests.filter(r=>r.method==='POST').length,0);
+});
+
+test('GIF and oversized results explain why continuation is disabled',async()=>{
+  const task=taskRecord({result:{files:[{id:OUTPUT_FILE_ID,role:'result',mimeType:'image/gif',size:100},{id:INPUT_FILE_ID,role:'result',mimeType:'image/png',size:13*1024*1024}]}});
+  const {ui}=taskPanel(request=>request.path.startsWith('/local/tasks?')?{items:[task],total:1,page:1,pageSize:10,pageCount:1}:request.path==='/local/tasks/'+TASK_ID?{task}:Response.json({error:'missing'},{status:404}));
+  await showTaskHistory(ui);clickButton(ui,'详情');await flushPanel();
+  const buttons=ui.flatten(dialog(ui)).filter(n=>n?.type==='button'&&ui.text(n)==='用此结果继续生图');
+  assert.equal(buttons.length,2);assert.ok(buttons.every(n=>n.props.disabled));
+  assert.match(ui.text(dialog(ui)),/PNG、JPEG、WebP/);assert.match(ui.text(dialog(ui)),/12MB/);
+});
+
+
+test('the size hint matches the backend ratio table for every tier',async()=>{
+  const {resolveImageSize,IMAGE_RATIOS}=await import('../lib/image-options.js');
+  const ratios=[...IMAGE_RATIOS];
+  assert.equal(ratios.length,7);
+  const {ui}=taskPanel(()=>Response.json({error:'unexpected request'},{status:500}));
+  clickButton(ui,'图片生成');
+  for(const ratio of ratios)for(const tier of ['1k','2k','4k']){
+    const prompt=`风景场景，画幅 ${ratio}`;
+    setTaskField(ui,'提示词',prompt);
+    setTaskField(ui,'分辨率偏好',tier);
+    const expected=resolveImageSize({prompt,resolution:tier});
+    assert.ok(expected,`backend derives a size for ${ratio} ${tier}`);
+    assert.match(ui.text(ui.render()),new RegExp(`会请求 ${expected}`),`hint shows ${expected} for ${ratio} ${tier}`);
+  }
+  setTaskField(ui,'提示词','没有任何比例的风景');
+  setTaskField(ui,'分辨率偏好','4k');
+  assert.equal(resolveImageSize({prompt:'没有任何比例的风景',resolution:'4k'}),undefined);
+  assert.match(ui.text(ui.render()),/未写明比例/);
+  assert.match(ui.text(ui.render()),/未换算成请求尺寸/);
+});
+
+test('a size derived from the saved tier is not reused as an explicit override',async()=>{
+  const {resolveImageSize}=await import('../lib/image-options.js');
+  const prompt='山间小屋，画幅 16:9';
+  const derived=resolveImageSize({prompt,resolution:'2k'});
+  const task=taskRecord({params:{prompt,model:'gpt-image-2.6',resolution:'2k',size:derived}});
+  const {ui,requests}=taskPanel(request=>{
+    if(request.path.startsWith('/local/tasks?'))return {items:[task],total:1,page:1,pageSize:10,pageCount:1};
+    if(request.path==='/local/tasks/'+TASK_ID)return {task};
+    if(request.path.startsWith('/local/task-files/'))return {mimeType:'image/png',b64_json:PIXEL_PNG};
+  });
+  await showTaskHistory(ui);clickButton(ui,'详情');await flushPanel();
+  await findButton(ui,'沿用参数',dialog(ui)).props.onClick();await flushPanel();
+  let tree=ui.render();
+  assert.match(ui.text(tree),new RegExp(`会请求 ${derived}`));
+  assert.doesNotMatch(ui.text(tree),/沿用任务显式尺寸/);
+  // Editing the ratio must now re-derive instead of keeping the old size.
+  setTaskField(ui,'提示词','山间小屋，画幅 9:16');
+  tree=ui.render();
+  assert.match(ui.text(tree),new RegExp(`会请求 ${resolveImageSize({prompt:'山间小屋，画幅 9:16',resolution:'2k'})}`));
+  assert.equal(requests.filter(r=>r.method==='POST').length,0);
+});
+
+
 
 test('first image-page preferences do not overwrite parameters restored from history',async()=>{
   const task=taskRecord({params:{prompt:'保留历史模型和4K档位',model:'gpt-image-2.6',resolution:'4k'}});
@@ -599,7 +808,7 @@ test('first image-page preferences do not overwrite parameters restored from his
   const tree=ui.render();
   assert.equal(ui.find(tree,node=>node.type==='textarea'&&node.props['aria-label']==='提示词').props.value,task.params.prompt);
   assert.equal(ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='生成模型').props.value,'gpt-image-2.6');
-  assert.equal(ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='分辨率档位').props.value,'4k');
+  assert.equal(ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='分辨率偏好').props.value,'4k');
 });
 
 test('a late previous-task recovery cannot replace a new image submission in progress',async t=>{
@@ -1077,3 +1286,4 @@ test('proxy and quota controls remain available in a dialog with generic guidanc
   assert.match(source,/pool\.items\.every\(/);
   assert.doesNotMatch(source,/DeepSeek|deepseek|priceai/);
 });
+

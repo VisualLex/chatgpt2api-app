@@ -73,6 +73,15 @@
 .c2a-modal-body .c2a-format-guide{overflow-wrap:anywhere}
 .c2a-modal-foot{padding:13px 24px;background:var(--surface-muted);border-top:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-shrink:0}
 .c2a-modal-foot>span{color:var(--muted);font-size:11px}
+.c2a-reference-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px;margin:12px 0}
+.c2a-reference-thumb{display:flex;flex-direction:column;gap:7px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-family:inherit;font-size:12px;line-height:1.5;text-align:left;cursor:zoom-in}
+.c2a-reference-thumb:hover{border-color:var(--blue);background:var(--surface-hover)}
+.c2a-reference-thumb:disabled{cursor:default}
+.c2a-reference-thumb img,.c2a-reference-error{width:100%;height:100px;object-fit:contain;border-radius:5px;background:var(--surface-muted)}
+.c2a-reference-error{display:grid;place-items:center;color:var(--muted);text-align:center}
+.c2a-reference-name{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.c2a-reference-full{display:block;width:100%;max-height:65dvh;object-fit:contain}
+.c2a-reference-filename{margin:12px 0 0;overflow-wrap:anywhere;color:var(--muted);font-size:12px}
 .c2a-dialog-tabs{display:flex;gap:7px;margin-bottom:20px;border-bottom:1px solid var(--line)}
 .c2a-card-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:13px}
 .c2a-card .c2a-card-head h3{margin:0}
@@ -253,4 +262,9 @@
   .c2a-recent-main strong{font-size:12px}
   .c2a-recent-main small{font-size:10px;overflow-wrap:anywhere}
   .c2a-overview-foot{display:grid;gap:4px}
+}
+.c2a-size-note{margin:6px 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11px;line-height:1.7}
+.c2a-size-note .c2a-button{padding:4px 8px;font-size:11px}
+.c2a-warnnote{margin:6px 0;padding:8px 10px;border:1px solid var(--warning-line);border-radius:8px;background:var(--warning-bg);color:var(--warning);font-size:11px;line-height:1.7}
+@media(max-width:600px){
 }
