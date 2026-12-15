@@ -12,6 +12,7 @@ test('standalone CLI defaults use their own data directory and separate local po
   assert.deepEqual(parseOptions([],{}),{
     port:38650,webPort:38651,
     dataDir:path.join(os.homedir(),'.chatgpt2api'),pythonPath:'',open:true,
+    webHost:'127.0.0.1',apiHost:'127.0.0.1',publicOrigin:'',allowedHosts:[],sessionToken:'',
   });
 });
 
@@ -20,16 +21,39 @@ test('explicit CLI arguments override both standalone and legacy environment set
     CHATGPT2API_PORT:'41000',DSH_CHATGPT2API_PORT:'42000',CHATGPT2API_WEB_PORT:'41001',
     CHATGPT2API_HOME:'/standalone/from-env',DSH_CHATGPT2API_HOME:'/legacy/from-env',
     CHATGPT2API_PYTHON:'/standalone/python',DSH_CHATGPT2API_PYTHON:'/legacy/python',
+    CHATGPT2API_WEB_HOST:'10.0.0.1',CHATGPT2API_API_HOST:'10.0.0.2',
   };
   const configuration=parseOptions([
     '--port','43000','--web-port','43001','--data-dir','relative-data-dir',
-    '--python','/path with spaces/python3.13','--no-open',
+    '--python','/path with spaces/python3.13','--web-host','0.0.0.0','--api-host','0.0.0.0','--no-open',
   ],environment);
   assert.deepEqual(configuration,{
     port:43000,webPort:43001,dataDir:path.resolve('relative-data-dir'),
     pythonPath:'/path with spaces/python3.13',open:false,
+    webHost:'0.0.0.0',apiHost:'0.0.0.0',publicOrigin:'',allowedHosts:[],sessionToken:'',
   });
   assert.equal(environment.CHATGPT2API_PORT,'41000','reading configuration must not mutate the environment');
+});
+
+test('container bind hosts, public origin, allowed hosts and login token are configurable',()=>{
+  const configuration=parseOptions([],{
+    CHATGPT2API_WEB_HOST:'0.0.0.0',CHATGPT2API_API_HOST:'0.0.0.0',
+    CHATGPT2API_PUBLIC_ORIGIN:'https://pool.example.com/',
+    CHATGPT2API_ALLOWED_HOSTS:'pool.example.com, Pool.lan ',
+    CHATGPT2API_SESSION_TOKEN:'pool',
+  });
+  assert.equal(configuration.webHost,'0.0.0.0');
+  assert.equal(configuration.apiHost,'0.0.0.0');
+  assert.equal(configuration.publicOrigin,'https://pool.example.com');
+  assert.deepEqual(configuration.allowedHosts,['pool.example.com','pool.lan']);
+  assert.equal(configuration.sessionToken,'pool','fixed login tokens have no minimum length');
+});
+
+test('invalid bind hosts and public origins fail before startup',()=>{
+  assert.throws(()=>parseOptions(['--web-host','0.0.0.0/evil'],{}),/监听地址无效/);
+  assert.throws(()=>parseOptions(['--api-host','bad host'],{}),/监听地址无效/);
+  assert.throws(()=>parseOptions([],{CHATGPT2API_PUBLIC_ORIGIN:'ftp://pool.example.com'}),/外部访问地址无效/);
+  assert.throws(()=>parseOptions([],{CHATGPT2API_PUBLIC_ORIGIN:'https://pool.example.com/path'}),/外部访问地址无效/);
 });
 
 test('standalone environment names take priority while legacy DSH settings still work',()=>{

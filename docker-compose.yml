@@ -1,0 +1,36 @@
+services:
+  chatgpt2api:
+    build:
+      context: .
+      # args:
+      #   CHATGPT2API_DOWNLOAD_PROXY: http://host.docker.internal:7897
+      #   UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
+    image: chatgpt2api-app:latest
+    container_name: chatgpt2api
+    restart: unless-stopped
+    stop_grace_period: 20s
+    ports:
+      # 默认映射到所有网卡，局域网可通过 http://服务器地址:38651 访问；
+      # 仅本机使用时可改为 "127.0.0.1:38651:38651" / "127.0.0.1:38650:38650"。
+      - "38651:38651"
+      - "38650:38650"
+    environment:
+      TZ: Asia/Shanghai
+      # 固定管理登录口令：可改为任意值，不限制长度；留空或删除则每次启动随机生成。
+      # 访问方式：http://服务器地址:38651/#token=<该值>
+      CHATGPT2API_SESSION_TOKEN: chatgpt2api
+      # CHATGPT2API_PUBLIC_ORIGIN: https://pool.example.com
+      # CHATGPT2API_ALLOWED_HOSTS: pool.example.com,192.168.1.10
+    volumes:
+      - chatgpt2api-data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS 'http://127.0.0.1:38650/health?format=json' >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+volumes:
+  chatgpt2api-data:

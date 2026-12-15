@@ -9,7 +9,7 @@ import {ADMIN_ROUTE} from '../lib/admin-route.js';
 
 const SECRET = 'backend-admin-secret-never-for-the-browser';
 
-async function fixture(t, {adminFetch} = {}) {
+async function fixture(t, {adminFetch, ...serverOptions} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-web-test-'));
   const webRoot = path.join(root, 'web');
   fs.mkdirSync(path.join(webRoot, 'vendor'), {recursive:true});
@@ -38,7 +38,7 @@ async function fixture(t, {adminFetch} = {}) {
     requests.push({method:request.method,headers:Object.fromEntries(request.headers),body:await request.json()});
     return adminFetch ? adminFetch(request) : Response.json({items:[{ref:'redacted-account-reference',email:'test@example.com'}]});
   }};
-  const app = createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,adminRoute});
+  const app = createStandaloneServer({manager,secret:SECRET,webPort:0,webRoot,adminRoute,...serverOptions});
   let address;
   try { address = await app.listen(); } catch (error) { fs.rmSync(root,{recursive:true,force:true}); throw error; }
   t.after(async()=>{await app.close();fs.rmSync(root,{recursive:true,force:true});});
@@ -266,4 +266,56 @@ test('retry keeps an already-ready backend running without starting another proc
   const response=await f.request('/api/runtime/retry',{method:'POST',cookie,origin:f.url,body:{}});
   assert.equal(response.status,202);
   assert.equal(f.starts,0);
+});
+
+test('wildcard bind accepts requests addressed by another host while enforcing same-origin management',async t=>{
+  const f=await fixture(t,{webHost:'0.0.0.0'});
+  assert.equal(f.app.server.address().address,'0.0.0.0');
+  const port=f.app.server.address().port;
+  const internal=`http://127.0.0.1:${port}`;
+  const host=`pool.lan:${port}`;
+  const login=await rawRequest(internal,{pathname:'/api/session',method:'POST',
+    headers:{Host:host,Origin:`http://${host}`,'Content-Type':'application/json'},body:JSON.stringify({token:f.token})});
+  assert.equal(login.status,200);
+  const cookie=login.headers['set-cookie'][0].split(';')[0];
+  assert.equal((await rawRequest(internal,{pathname:'/api/runtime',headers:{Host:host,Cookie:cookie}})).status,200);
+  const crossOrigin=await rawRequest(internal,{pathname:ADMIN_ROUTE,method:'POST',
+    headers:{Host:host,Origin:'http://evil.example',Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({path:'/api/accounts'})});
+  assert.equal(crossOrigin.status,403);
+  const crossSite=await rawRequest(internal,{pathname:ADMIN_ROUTE,method:'POST',
+    headers:{Host:host,Origin:`http://${host}`,'Sec-Fetch-Site':'cross-site',Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({path:'/api/accounts'})});
+  assert.equal(crossSite.status,403);
+  assert.equal(f.requests.length,0);
+});
+
+test('allowed hosts pin wildcard deployments to the listed names',async t=>{
+  const f=await fixture(t,{webHost:'0.0.0.0',allowedHosts:['pool.example.com']});
+  const port=f.app.server.address().port;
+  const internal=`http://127.0.0.1:${port}`;
+  rejected(await rawRequest(internal,{headers:{Host:`other.example:${port}`}}));
+  assert.equal((await rawRequest(internal,{headers:{Host:'pool.example.com:8443'}})).status,200);
+});
+
+test('fixed short launch tokens are accepted without additional strength rules',async t=>{
+  const f=await fixture(t,{sessionToken:'pool'});
+  assert.equal(f.token,'pool');
+  const {cookie}=await f.login();
+  assert.equal((await f.request('/api/runtime',{cookie})).status,200);
+});
+
+test('public origin deployment advertises the external address and marks secure cookies',async t=>{
+  const f=await fixture(t,{publicOrigin:'https://pool.example.com'});
+  assert.equal(f.app.server.address().address,'127.0.0.1');
+  assert.equal(f.url,'https://pool.example.com');
+  const port=f.app.server.address().port;
+  const internal=`http://127.0.0.1:${port}`;
+  rejected(await rawRequest(internal,{headers:{Host:`127.0.0.1:${port}`}}));
+  rejected(await rawRequest(internal,{pathname:'/api/session',method:'POST',
+    headers:{Host:'pool.example.com',Origin:'http://pool.example.com','Content-Type':'application/json'},body:JSON.stringify({token:f.token})}));
+  const login=await rawRequest(internal,{pathname:'/api/session',method:'POST',
+    headers:{Host:'pool.example.com',Origin:'https://pool.example.com','Content-Type':'application/json'},body:JSON.stringify({token:f.token})});
+  assert.equal(login.status,200);
+  const setCookie=login.headers['set-cookie'][0];
+  assert.match(setCookie,/HttpOnly/i);
+  assert.match(setCookie,new RegExp(';\\s*Secure','i'));
 });

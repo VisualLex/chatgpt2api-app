@@ -495,3 +495,30 @@ test('system interpreter candidates prefer OS installs over PATH shims', () => {
   assert.ok(win.some(c => c.exe.endsWith('Programs\\Python\\Python313\\python.exe')));
   assert.ok(Array.isArray(windowsRegistryPythons()));
 });
+
+test('API bind host is configurable for containers while the management bridge stays loopback', async t => {
+  const root = temp();
+  t.after(() => fs.rmSync(root, {force: true, recursive: true}));
+  const spec = resolvePlatform('linux', 'x64', 'gnu');
+  primeRuntime(root);
+  installVenv(root, spec);
+  const launches = [];
+  const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.pid = 42; child.kill = () => {};
+  const state = {spawned: false};
+  const backend = new PlatformBackend({dataDir: root, apiHost: '0.0.0.0'}, {
+    platform: 'linux', arch: 'x64', libc: 'gnu',
+    executor: async () => '',
+    probeInterpreter: () => ({major: 3, minor: 13}),
+    spawner: (bin, args, opts) => { launches.push(args); state.spawned = true; return child; },
+    portProbe: async () => {},
+    fetcher: healthFetcher(state),
+    sleeper: async () => {},
+    groupKiller: () => {}
+  });
+  const status = await backend.start();
+  assert.equal(status.phase, 'ready');
+  assert.equal(backend.baseUrl, 'http://127.0.0.1:38650');
+  assert.deepEqual(launches[0].slice(-5), ['--host', '0.0.0.0', '--port', '38650', '--no-access-log']);
+  assert.throws(() => new PlatformBackend({dataDir: root, apiHost: 'bad/host'}), /监听地址无效/);
+  await backend.stop();
+});
