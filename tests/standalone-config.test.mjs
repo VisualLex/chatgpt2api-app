@@ -10,7 +10,10 @@ import {PlatformBackend,managedPaths} from '../lib/platform-backend.js';
 function envFor(t,values){
   const names=['CHATGPT2API_DOWNLOAD_PROXY','HTTPS_PROXY','https_proxy','HTTP_PROXY','http_proxy','CHATGPT2API_HOME','DSH_CHATGPT2API_HOME','CHATGPT2API_PORT','DSH_CHATGPT2API_PORT','CHATGPT2API_PYTHON','DSH_CHATGPT2API_PYTHON','CHATGPT2API_SYSTEM_SITE_PACKAGES','DSH_CHATGPT2API_SYSTEM_SITE_PACKAGES','CHATGPT2API_KEY','DSH_CHATGPT2API_KEY'];
   const before=Object.fromEntries(names.map(name=>[name,process.env[name]]));
-  for(const name of names){delete process.env[name];if(values[name]!==undefined)process.env[name]=values[name]}
+  // Delete everything before writing: Windows process.env is case-insensitive,
+  // so an interleaved loop would let 'https_proxy' erase a just-set 'HTTPS_PROXY'.
+  for(const name of names)delete process.env[name];
+  for(const name of names)if(values[name]!==undefined)process.env[name]=values[name];
   t.after(()=>{for(const name of names){if(before[name]===undefined)delete process.env[name];else process.env[name]=before[name]}});
 }
 function temporary(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-standalone-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return root}

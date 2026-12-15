@@ -12,16 +12,14 @@ const SECRET = 'backend-admin-secret-never-for-the-browser';
 async function fixture(t, {adminFetch} = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt2api-web-test-'));
   const webRoot = path.join(root, 'web');
-  fs.mkdirSync(path.join(webRoot, 'vendor'), {recursive:true});
+  fs.mkdirSync(path.join(webRoot, 'assets'), {recursive:true});
   fs.mkdirSync(path.join(root, 'backend', 'data'), {recursive:true});
   for (const [name, value] of Object.entries({
     'index.html':'<!doctype html><title>Independent dashboard</title>',
-    'app.js':'export const ready = true;',
-    'dashboard.js':'export const dashboard = true;',
-    'dashboard.css':'body { margin: 0; }',
+    'assets/app.js':'export const ready = true;',
+    'assets/app.css':'body { margin: 0; }',
     'logo.svg':'<svg xmlns="http://www.w3.org/2000/svg"><title>ChatGPT2API</title></svg>',
     'private.svg':'<svg xmlns="http://www.w3.org/2000/svg"><title>Private</title></svg>',
-    'vendor/preact.mjs':'export const preact = true;',
     '.env':'PRIVATE_WEB_FILE=never-publish',
   })) fs.writeFileSync(path.join(webRoot, name), value);
   fs.writeFileSync(path.join(root, 'admin-key'), SECRET);
@@ -188,16 +186,16 @@ test('static files use an exact allowlist and cannot reveal local data or creden
   assert.equal(index.headers.get('referrer-policy'),'no-referrer');
   assert.match(index.headers.get('cache-control'),/no-store/);
   assert.ok(!(await index.text()).includes(f.token));
-  const head = await f.request('/app.js',{method:'HEAD'});
+  const head = await f.request('/assets/app.js',{method:'HEAD'});
   assert.equal(head.status,200);
   assert.match(head.headers.get('content-type'),/javascript/);
   assert.equal(await head.text(),'');
-  assert.equal((await f.request('/vendor/preact.mjs')).status,200);
+  assert.equal((await f.request('/assets/app.css')).status,200);
   const logo = await f.request('/logo.svg');
   assert.equal(logo.status,200,'the browser icon is available before login');
   assert.match(logo.headers.get('content-type'),/^image\/svg\+xml/);
   assert.match(await logo.text(),/<title>ChatGPT2API<\/title>/);
-  for (const pathname of ['/.env','/private.svg','/admin-key','/../admin-key','/%2e%2e/admin-key','/vendor/../../admin-key','/lib/index.js','/package.json','/source/data/accounts.json','/api/session/','//app.js']) {
+  for (const pathname of ['/.env','/private.svg','/admin-key','/../admin-key','/%2e%2e/admin-key','/assets/../../admin-key','/app.js','/dashboard.js','/lib/index.js','/package.json','/source/data/accounts.json','/api/session/','//app.js']) {
     const response = await rawRequest(f.url,{pathname});
     rejected(response,[400,401,403,404]);
     assert.ok(!response.body.includes(SECRET));
@@ -228,10 +226,10 @@ test('sessions do not survive a standalone process restart',async t=>{
 test('whitelisted asset names cannot follow symlinks outside the web directory',async t=>{
   if(process.platform==='win32') return t.skip('creating file symlinks may require Windows developer mode');
   const f=await fixture(t);
-  const appFile=path.join(f.webRoot,'app.js');
+  const appFile=path.join(f.webRoot,'assets','app.js');
   fs.rmSync(appFile);
   fs.symlinkSync(path.join(f.root,'admin-key'),appFile);
-  const response=await f.request('/app.js');
+  const response=await f.request('/assets/app.js');
   assert.equal(response.status,404);
   assert.ok(!(await response.text()).includes(SECRET));
 });

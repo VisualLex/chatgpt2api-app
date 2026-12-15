@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Class-based dark mode: the standalone client toggles `.dark` on <html>. */
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --radius: 0.75rem;
+
+  /* Light ledger: cool paper ground, one teal accent (AA on white). */
+  --background: #f4f6f8;
+  --foreground: #17242e;
+  --card: #ffffff;
+  --card-foreground: #17242e;
+  --popover: #ffffff;
+  --popover-foreground: #17242e;
+  --primary: #0a7d5c;
+  --primary-foreground: #ffffff;
+  --secondary: #e9edf1;
+  --secondary-foreground: #2c3b48;
+  --muted: #eef1f4;
+  --muted-foreground: #5d6c7a;
+  --accent: #e9eef2;
+  --accent-foreground: #17242e;
+  --destructive: #c2453f;
+  --destructive-foreground: #ffffff;
+  --border: #dde4ea;
+  --input: #d3dce4;
+  --ring: #0c9c74;
+
+  --sidebar: #eaeef2;
+  --sidebar-foreground: #17242e;
+  --sidebar-primary: #0a7d5c;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #dfe6ec;
+  --sidebar-accent-foreground: #17242e;
+  --sidebar-border: #d8e0e7;
+  --sidebar-ring: #0c9c74;
+
+  /* Stamp statuses: squared bordered badges, five roles. */
+  --status-success: #127345;
+  --status-success-bg: #e4f5eb;
+  --status-success-line: #b4e0c6;
+  --status-warning: #916009;
+  --status-warning-bg: #fdf3dc;
+  --status-warning-line: #ecd9a8;
+  --status-danger: #b23c36;
+  --status-danger-bg: #fdecea;
+  --status-danger-line: #f0c4c0;
+  --status-info: #2f6fb0;
+  --status-info-bg: #e9f2fb;
+  --status-info-line: #bcd6ee;
+  --status-neutral: #5d6c7a;
+  --status-neutral-bg: #edf0f3;
+  --status-neutral-line: #d8e0e7;
+}
+
+.dark {
+  /* Dark ledger: graphite ground, functional teal accent (no glow). */
+  --background: #0b1016;
+  --foreground: #e2eaf2;
+  --card: #101820;
+  --card-foreground: #e2eaf2;
+  --popover: #141e28;
+  --popover-foreground: #e2eaf2;
+  --primary: #45d6a8;
+  --primary-foreground: #06251c;
+  --secondary: #16212b;
+  --secondary-foreground: #c3d2de;
+  --muted: #16212b;
+  --muted-foreground: #8fa2b3;
+  --accent: #182430;
+  --accent-foreground: #e2eaf2;
+  --destructive: #ef6f6c;
+  --destructive-foreground: #2a0f10;
+  --border: #1f2b37;
+  --input: #2a3947;
+  --ring: #45d6a8;
+
+  --sidebar: #0d141b;
+  --sidebar-foreground: #e2eaf2;
+  --sidebar-primary: #45d6a8;
+  --sidebar-primary-foreground: #06251c;
+  --sidebar-accent: #16222c;
+  --sidebar-accent-foreground: #e2eaf2;
+  --sidebar-border: #1c2833;
+  --sidebar-ring: #45d6a8;
+
+  --status-success: #3ecf8e;
+  --status-success-bg: #10291f;
+  --status-success-line: #1d4a37;
+  --status-warning: #e5b567;
+  --status-warning-bg: #2b2417;
+  --status-warning-line: #4d3d20;
+  --status-danger: #ef6f6c;
+  --status-danger-bg: #2e1b1e;
+  --status-danger-line: #55292c;
+  --status-info: #6fb3e8;
+  --status-info-bg: #142432;
+  --status-info-line: #27455c;
+  --status-neutral: #9fb0c0;
+  --status-neutral-bg: #16212b;
+  --status-neutral-line: #2a3947;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --color-status-success: var(--status-success);
+  --color-status-success-bg: var(--status-success-bg);
+  --color-status-success-line: var(--status-success-line);
+  --color-status-warning: var(--status-warning);
+  --color-status-warning-bg: var(--status-warning-bg);
+  --color-status-warning-line: var(--status-warning-line);
+  --color-status-danger: var(--status-danger);
+  --color-status-danger-bg: var(--status-danger-bg);
+  --color-status-danger-line: var(--status-danger-line);
+  --color-status-info: var(--status-info);
+  --color-status-info-bg: var(--status-info-bg);
+  --color-status-info-line: var(--status-info-line);
+  --color-status-neutral: var(--status-neutral);
+  --color-status-neutral-bg: var(--status-neutral-bg);
+  --color-status-neutral-line: var(--status-neutral-line);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* No webfonts: offline local app under a strict CSP. */
+  --font-sans: -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  --font-mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  /* Browser surfaces the design system did not draw still ship with the world. */
+  html {
+    scrollbar-width: thin;
+    scrollbar-color: var(--input) transparent;
+  }
+  input,
+  textarea {
+    caret-color: var(--primary);
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 30%, transparent);
+    color: var(--foreground);
+  }
+}

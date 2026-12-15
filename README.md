@@ -89,7 +89,7 @@ macOS 也可以打开「终端」，输入 `sh`，后面留一个空格，把 `s
 
 图片任务可以保存默认模型和分辨率；实际可用模型和生成结果取决于账号与上游服务。GIF 为实验功能，只有支持相应能力的账号和模型才可使用。
 
-「历史任务」支持筛选、分页、查看详情，页面图片任务还支持下载结果和沿用参数。**关闭网页或切换页面后，管理页面已提交的后台任务仍会继续执行。** 如果退出了整个程序，尚未完成的任务会在下次启动时显示「已中断 / 结果未知」，需要核对结果后手动重试。删除任务记录会保留图片文件。
+「历史任务」支持筛选、分页、查看详情，页面图片任务还支持下载结果和沿用参数。详情里用原文展示完整提示词（可展开、复制）和模型、尺寸、分辨率等参数，不再只显示列表摘要的前 100 字。**关闭网页或切换页面后，管理页面已提交的后台任务仍会继续执行。** 如果退出了整个程序，尚未完成的任务会在下次启动时显示「已中断 / 结果未知」，需要核对结果后手动重试。删除任务记录会保留图片文件。
 
 第三方软件向本应用托管后端发起的对话、Responses、图片生成和图片编辑请求也会自动记录，可筛选「API 请求」查看接口、模型、请求文本摘要、状态、耗时和上游返回的 Token 用量。已采集的生图结果支持预览和下载，图片以独立文件保存；请求记录不保存密钥、完整对话、原始响应或图片 Base64，也不能从记录直接重发。旧记录不会自动补齐图片，外部自行部署的后端不采集。详细规则见 [历史任务说明](docs/history-tasks-design.md)。
 
@@ -231,6 +231,20 @@ npm run repair -- --data-dir "/你的/数据目录"
 </details>
 
 管理页和 API 默认只供本机使用。更多安全说明见 [SECURITY.md](SECURITY.md)。
+
+## 开发者：管理页面前端
+
+管理页面是一个位于 `frontend/` 的 Vue 3 + TypeScript + [shadcn-vue](https://github.com/unovue/shadcn-vue) 应用。`npm run build`（或启动脚本自动调用）用 Vite 编译进 `web/`，资源名固定为 `assets/app.js` 与 `assets/app.css`；管理服务通过静态白名单只发布 `index.html`、这两个资源与 `logo.svg`。发布包不带 node_modules，因此 Vite 只在开发期需要。
+
+| 命令 | 用途 |
+| --- | --- |
+| `npm --prefix frontend install` | 安装前端开发依赖（一次性） |
+| `npm --prefix frontend run dev` | 开发服务器，`/api` 代理到 `http://127.0.0.1:38651` |
+| `npm run build` | Vite 构建进 `web/`；缺少 frontend/node_modules 时复用已提交产物 |
+| `npm --prefix frontend run test` / `run typecheck` | Vitest 单元与组件测试 / vue-tsc 类型检查 |
+| `node scripts/preview-web.mjs` | 用桩接后端启动管理页面（无需 Python），打印登录链接 |
+
+设计令牌与视觉契约在 `frontend/src/index.css` 与根目录 `DESIGN.md`、`PRODUCT.md`。
 
 ## 开源协议
 

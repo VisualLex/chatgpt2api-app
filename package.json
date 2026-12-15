@@ -7,8 +7,6 @@
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",
-    "./client": "./lib/client.js",
-    "./provider": "./lib/provider.js",
     "./package.json": "./package.json",
     "./windows-backend": "./lib/windows-backend.js",
     "./credential-vault": "./lib/credential-vault.js",

@@ -127,6 +127,54 @@ test('batch deletion upstream failures reach the UI without exposing account tok
   assert.match(result.error,/HTTP 500/);
   assert.doesNotMatch(JSON.stringify(result),/private_batch_token_|host-private-secret/);
 });
+test('user API key creation lets the pool name a blank request and keeps a typed name', async () => {
+  const sent = [];
+  const keyFetcher = async (url, opts) => {
+    assert.equal(new URL(url).pathname, '/api/auth/users');
+    assert.equal(opts.method, 'POST');
+    const body = JSON.parse(opts.body);
+    sent.push(body);
+    const name = body.name || '普通用户';
+    const item = {id: 'usr_' + sent.length, name, enabled: true, created_at: '2026-12-10T00:00:00Z'};
+    return Response.json({key: 'sk-generated-' + sent.length, item, items: [item]});
+  };
+  const handler = createAdminHandler({baseUrl: 'http://127.0.0.1:38650', secret: SECRET, fetcher: keyFetcher});
+
+  const blank = await handler.execute({path: '/api/auth/users', method: 'POST', body: {}});
+  assert.deepEqual(sent[0], {name: ''}, 'an unset name reaches the pool, which derives a unique label');
+  assert.equal(blank.key, 'sk-generated-1');
+  assert.equal(blank.items[0].name, '普通用户');
+
+  const named = await handler.execute({path: '/api/auth/users', method: 'POST', body: {name: '  Cherry Studio  '}});
+  assert.deepEqual(sent[1], {name: 'Cherry Studio'});
+  assert.equal(named.key, 'sk-generated-2');
+  assert.equal(named.items[0].name, 'Cherry Studio');
+});
+
+test('a duplicate user key name explains the conflict instead of only pointing at the Host log', async () => {
+  const handler = createAdminHandler({
+    baseUrl: 'http://127.0.0.1:38650', secret: SECRET,
+    fetcher: async () => Response.json({detail: {error: '这个名称已经在使用中了，换一个更容易区分的名称吧'}}, {status: 400}),
+  });
+  const res = await handler.route(req({path: '/api/auth/users', method: 'POST', body: {name: '本机应用'}}));
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.match(body.error, /这个名称已经存在，请换一个名称后再试/);
+  assert.doesNotMatch(body.error, /详情请看 Host 日志/);
+});
+
+test('a duplicate custom key explains the conflict instead of only pointing at the Host log', async () => {
+  const handler = createAdminHandler({
+    baseUrl: 'http://127.0.0.1:38650', secret: SECRET,
+    fetcher: async () => Response.json({detail: {error: '这个专用密钥已经存在，请换一个新的密钥'}}, {status: 400}),
+  });
+  const res = await handler.route(req({path: '/api/auth/users/usr_abc123', method: 'POST', body: {key: 'sk-duplicate'}}));
+  assert.equal(res.status, 400);
+  const body = await res.json();
+  assert.match(body.error, /这个密钥已经存在，请换一个新的密钥/);
+  assert.doesNotMatch(body.error, /详情请看 Host 日志/);
+});
+
 test('independent user API keys stay separate from Host admin secret',async()=>{
   const created=await call({path:'/api/auth/users',method:'POST',body:{name:'Cherry Studio'}});
   assert.equal(created.body.key,'userkey123456');assert.ok(!JSON.stringify(created.body).includes(SECRET));

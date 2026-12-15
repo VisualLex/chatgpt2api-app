@@ -6,6 +6,7 @@ node_modules/
 !.env.example
 !.env.*.example
 .chatgpt2api/
+.preview-data/
 admin-key
 pending-credentials.enc.json
 *.log
