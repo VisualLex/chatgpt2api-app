@@ -1057,7 +1057,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     return h('div',{className:'c2a-root','data-theme':theme},
       h('header',{className:'c2a-header'},
         h('div',{className:'c2a-brand'},h('span',{className:'c2a-logo'},h(LogoMark)),h('div',null,h('strong',null,'ChatGPT2API · 号池'),h('small',null,'跨平台 本地号池 · 通用 OpenAI 兼容接口'))),
-        h('div',{className:'c2a-headright'},h(Chip,{kind:serviceKind},serviceLabel),h('span',{className:'c2a-version'},online?'v'+(data.version||'—'):text('插件 v0.6.2','独立运行')),
+        h('div',{className:'c2a-headright'},h(Chip,{kind:serviceKind},serviceLabel),h('span',{className:'c2a-version'},online?'v'+(data.version||'—'):text('插件 v0.6.3','独立运行')),
           h('button',{type:'button',className:'c2a-button c2a-theme-toggle',onClick:toggleTheme,'aria-label':theme==='dark'?'切换为浅色主题':'切换为暗色主题',title:theme==='dark'?'切换为浅色主题':'切换为暗色主题'},h('span',{'aria-hidden':true},theme==='dark'?'☀':'☾'),h('span',null,theme==='dark'?'浅色':'暗色')),
           h(Btn,{onClick:reload,disabled:health.loading},health.loading?'检测中…':'刷新'))
       ),

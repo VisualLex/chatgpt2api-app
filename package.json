@@ -1,6 +1,6 @@
 {
   "name": "chatgpt2api-app",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "type": "module",
   "private": true,
   "description": "Local ChatGPT account pool with browser management and an OpenAI-compatible API",
