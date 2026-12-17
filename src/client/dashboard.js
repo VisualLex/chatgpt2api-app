@@ -280,6 +280,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     const [copiedId,setCopiedId]=useState(null);
     const [revealedKeys,setRevealedKeys]=usePanelState('revealedKeys',{});
     const [importJson,setImportJson]=usePanelState('importJson','');
+    const [jsonSelection,setJsonSelection]=usePanelState('jsonSelection',[]);
     const [importMessage,setImportMessage]=usePanelState('importMessage','');
     const [cpaDraft,setCpaDraft]=usePanelState('cpaDraft',{name:'',base_url:'',secret_key:''});
     const [cpaPools,setCpaPools]=usePanelState('cpaPools',[]);
@@ -321,6 +322,27 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     const allPageAccountsSelected=visibleAccountRefs.length>0&&visibleAccountRefs.every(ref=>selectedAccountSet.has(ref));
     const somePageAccountsSelected=visibleAccountRefs.some(ref=>selectedAccountSet.has(ref));
     const accountPageNumbers=[...new Set([1,currentAccountPage-1,currentAccountPage,currentAccountPage+1,accountPageCount])].filter(page=>page>=1&&page<=accountPageCount).sort((a,b)=>a-b);
+    const jsonParsed=useMemo(()=>{
+      const raw=String(importJson||'').trim();
+      if(!raw)return {items:[],error:''};
+      try{
+        const x=JSON.parse(raw);
+        const items=Array.isArray(x)?x:(Array.isArray(x?.accounts)?x.accounts:Array.isArray(x?.items)?x.items:x&&typeof x==='object'?[x]:[]);
+        if(!items.length)return {items:[],error:'JSON 应包含账号对象或账号数组'};
+        return {items,error:''};
+      }catch(e){return {items:[],error:'JSON 解析失败：'+e.message}}
+    },[importJson]);
+    const jsonVisible=jsonParsed.items.slice(0,100);
+    const jsonSelectable=jsonVisible.map((item,i)=>item&&typeof item==='object'?i:-1).filter(i=>i>=0);
+    const jsonSelectedSet=new Set(jsonSelection.filter(i=>i>=0&&i<jsonVisible.length));
+    const cpaVisibleNames=useMemo(()=>[...new Set(cpaFiles.slice(0,100).map(x=>typeof x==='string'?x:String(x?.name||x?.filename||'')).filter(Boolean))],[cpaFiles]);
+    const subVisibleIds=useMemo(()=>[...new Set(subAccounts.slice(0,100).map(x=>String(x?.id??x?.account_id??'')).filter(Boolean))],[subAccounts]);
+    const allJsonSelected=jsonSelectable.length>0&&jsonSelectable.every(i=>jsonSelectedSet.has(i));
+    const allCpaSelected=cpaVisibleNames.length>0&&cpaVisibleNames.every(name=>cpaSelection.includes(name));
+    const allSubSelected=subVisibleIds.length>0&&subVisibleIds.every(id=>subSelection.includes(id));
+    function toggleAllJson(){setJsonSelection(allJsonSelected?[]:[...jsonSelectable])}
+    function toggleAllCpa(){setCpaSelection(allCpaSelected?[]:[...cpaVisibleNames])}
+    function toggleAllSub(){setSubSelection(allSubSelected?[]:[...subVisibleIds])}
     function selectAccount(ref,checked){
       if(!ref)return;
       setAccountSelection(prev=>checked?[...new Set([...prev,ref])]:prev.filter(value=>value!==ref));
@@ -751,13 +773,14 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     }
     async function importAccountsJson(){
       let body;try{
-        const x=JSON.parse(importJson);
-        let items=Array.isArray(x)?x:(Array.isArray(x?.accounts)?x.accounts:Array.isArray(x?.items)?x.items:x&&typeof x==='object'?[x]:[]);
-        if(!items.length||items.length>100||items.some(item=>!item||typeof item!=='object'||!String(item.access_token||item.accessToken||'').trim()))throw Error('JSON 应包含 1~100 条带 access_token 的账号对象');
-        body={accounts:items};
+        const items=jsonParsed.items;
+        if(!items.length)throw Error('JSON 应包含 1~100 条带 access_token 的账号对象');
+        const selected=jsonSelection.filter(i=>i>=0&&i<items.length).map(i=>items[i]);
+        if(!selected.length||selected.length>100||selected.some(item=>!item||typeof item!=='object'||!String(item.access_token||item.accessToken||'').trim()))throw Error('请勾选 1~100 条带 access_token 的账号对象');
+        body={accounts:selected};
       }catch(e){setAdvancedError('导入 JSON 无效：'+e.message);return}
       setAdvancedBusy(true);setAdvancedError('');setImportMessage('');
-      try{const r=await upstream('/api/accounts',{method:'POST',body,timeoutMs:150000});setImportJson('');setImportMessage(`导入成功，新增 ${r?.added??'—'} 个，跳过 ${r?.skipped??'—'} 个。`);await listAccounts()}
+      try{const r=await upstream('/api/accounts',{method:'POST',body,timeoutMs:150000});setImportJson('');setJsonSelection([]);setImportMessage(`导入成功，新增 ${r?.added??'—'} 个，跳过 ${r?.skipped??'—'} 个。`);await listAccounts()}
       catch(e){setAdvancedError(shortError(e))}finally{setAdvancedBusy(false)}
     }
     async function refreshPools({silent=false}={}){
@@ -1474,9 +1497,14 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
           advancedError?h('div',{className:'c2a-alert'},advancedError):null,
           importMessage?h('div',{className:'c2a-info'},importMessage):null,
           h(Card,{title:'导入 CPA / OAuth JSON 文件'},
-            h('input',{type:'file',accept:'.json,application/json',onChange:async e=>{const f=e.target.files?.[0];if(f){if(f.size>2000000){setAdvancedError('文件超过 2 MB');return}try{setImportJson(await f.text());setAdvancedError('')}catch(err){setAdvancedError(shortError(err))}}}}),
-            h('textarea',{className:'c2a-textarea',value:importJson,onChange:e=>setImportJson(e.target.value),rows:4,placeholder:'粘贴 {"accounts":[{"access_token":"...","refresh_token":"..."}]} 或含 access_token 的对象数组','aria-label':'账号 JSON'}),
-            h('div',{className:'c2a-formrow'},h(Btn,{primary:true,onClick:importAccountsJson,disabled:advancedBusy||!importJson.trim()},'导入 JSON 账号')),
+            h('input',{type:'file',accept:'.json,application/json',onChange:async e=>{const f=e.target.files?.[0];if(f){if(f.size>2000000){setAdvancedError('文件超过 2 MB');return}try{setImportJson(await f.text());setJsonSelection([]);setAdvancedError('')}catch(err){setAdvancedError(shortError(err))}}}}),
+            h('textarea',{className:'c2a-textarea',value:importJson,onChange:e=>{setImportJson(e.target.value);setJsonSelection([])},rows:4,placeholder:'粘贴 {"accounts":[{"access_token":"...","refresh_token":"..."}]} 或含 access_token 的对象数组','aria-label':'账号 JSON'}),
+            jsonParsed.error?h('p',{className:'c2a-alert',role:'alert'},jsonParsed.error):null,
+            h('div',{className:'c2a-formrow'},...jsonVisible.map((x,i)=>x&&typeof x==='object'?h('label',{key:i},h('input',{type:'checkbox',checked:jsonSelectedSet.has(i),onChange:e=>setJsonSelection(v=>e.target.checked?[...new Set([...v,i])]:v.filter(a=>a!==i))}),String(x.email||x.name||x.account_id||x.id||('账号 '+(i+1)))):null)),
+            h('div',{className:'c2a-formrow'},
+              h(Btn,{onClick:toggleAllJson,disabled:advancedBusy||!jsonSelectable.length},allJsonSelected?'取消全选':'全选'),
+              h(Btn,{primary:true,onClick:importAccountsJson,disabled:advancedBusy||!jsonSelection.length},'导入已选 JSON 账号（'+jsonSelection.length+'）')
+            ),
             h('p',{className:'c2a-help'},'仅从你有权使用的账号文件导入。账号信息提交至本机后端；导入成功后清空浏览器输入。')
           ),
           h(Card,{title:'CPA 服务器导入'},
@@ -1488,7 +1516,10 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
               h(Btn,{onClick:createCpaPool,disabled:advancedBusy},'保存连接')),
             h('div',{className:'c2a-formrow'},h('select',{value:cpaPool,onChange:e=>{setCpaPool(e.target.value);setCpaFiles([]);setCpaSelection([])}},h('option',{value:''},'选择 CPA 连接'),...cpaPools.map(x=>h('option',{key:x.id,value:x.id},x.name||x.base_url||x.id))),h(Btn,{onClick:loadCpaFiles,disabled:!cpaPool||advancedBusy},'获取远程文件')),
             h('div',{className:'c2a-formrow'},...cpaFiles.slice(0,100).map(x=>{const name=typeof x==='string'?x:String(x?.name||x?.filename||'');return name?h('label',{key:name},h('input',{type:'checkbox',checked:cpaSelection.includes(name),onChange:e=>setCpaSelection(v=>e.target.checked?[...new Set([...v,name])]:v.filter(a=>a!==name))}),name):null})),
-            h(Btn,{onClick:importCpaFiles,primary:true,disabled:!cpaSelection.length||advancedBusy},'导入已选文件（'+cpaSelection.length+'）')
+            h('div',{className:'c2a-formrow'},
+              h(Btn,{onClick:toggleAllCpa,disabled:advancedBusy||!cpaVisibleNames.length},allCpaSelected?'取消全选':'全选'),
+              h(Btn,{onClick:importCpaFiles,primary:true,disabled:!cpaSelection.length||advancedBusy},'导入已选文件（'+cpaSelection.length+'）')
+            )
           ),
           h(Card,{title:'sub2api 账号导入'},
             h('p',{className:'c2a-help'},'输入你有权使用的 sub2api 服务地址与 API Key，再选择账号导入。'),
@@ -1499,7 +1530,10 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
               h(Btn,{onClick:createSubServer,disabled:advancedBusy},'保存连接')),
             h('div',{className:'c2a-formrow'},h('select',{value:subServer,onChange:e=>{setSubServer(e.target.value);setSubAccounts([]);setSubSelection([])}},h('option',{value:''},'选择 sub2api 连接'),...subServers.map(x=>h('option',{key:x.id,value:x.id},x.name||x.base_url||x.id))),h(Btn,{onClick:loadSubAccounts,disabled:!subServer||advancedBusy},'获取远程账号')),
             h('div',{className:'c2a-formrow'},...subAccounts.slice(0,100).map(x=>{const id=String(x?.id??x?.account_id??'');return id?h('label',{key:id},h('input',{type:'checkbox',checked:subSelection.includes(id),onChange:e=>setSubSelection(v=>e.target.checked?[...new Set([...v,id])]:v.filter(a=>a!==id))}),String(x?.email||x?.name||id)):null})),
-            h(Btn,{onClick:importSubAccounts,primary:true,disabled:!subSelection.length||advancedBusy},'导入已选账号（'+subSelection.length+'）')
+            h('div',{className:'c2a-formrow'},
+              h(Btn,{onClick:toggleAllSub,disabled:advancedBusy||!subVisibleIds.length},allSubSelected?'取消全选':'全选'),
+              h(Btn,{onClick:importSubAccounts,primary:true,disabled:!subSelection.length||advancedBusy},'导入已选账号（'+subSelection.length+'）')
+            )
           )
         ):
         h('div',{className:'c2a-settings'},
