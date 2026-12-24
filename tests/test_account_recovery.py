@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
-    "dsh_account_recovery", Path(__file__).resolve().parents[1] / "scripts" / "dsh_account_recovery.py"
+    "account_recovery", Path(__file__).resolve().parents[1] / "scripts" / "account_recovery.py"
 )
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
@@ -34,6 +34,15 @@ class Config:
 
 
 class Service:
+    _REFRESH_TOKEN_KEEPALIVE_ERROR_BACKOFF_SECONDS = 6 * 3600
+
+    @staticmethod
+    def _parse_time(value):
+        return datetime.fromisoformat(value) if value else None
+
+    def _record_token_refresh_error(self, access_token, event, error):
+        self.update_account(access_token, {"last_token_refresh_error": error, "last_token_refresh_error_at": NOW.isoformat()})
+
     def __init__(self, accounts):
         self.accounts = {a["access_token"]: dict(a) for a in accounts}
         self.aliases = {}
@@ -52,8 +61,26 @@ class Service:
     def list_accounts(self):
         return [dict(a) for a in self.accounts.values()]
 
-    def list_normal_tokens(self):
-        return [t for t, a in self.accounts.items() if a.get("status") == "正常"]
+    def _prepare_account_payload(self, item):
+        return dict(item) if item.get("access_token") else None
+
+    def _jwt_exp(self, token):
+        return self.accounts[token].get("exp", 0)
+
+    def _refresh_token_keepalive_anchor(self, account):
+        return account.get("issued_at")
+
+    def _refresh_token_keepalive_due_at(self, account, now):
+        return account.get("fallback_due")
+
+    def _recent_token_refresh_error(self, account):
+        return account.get("recent_error", False)
+
+    def _recent_refresh_token_keepalive_error(self, account, now):
+        return account.get("recent_error", False)
+
+    def refresh_access_token(self, token, *, force=False, event="refresh_access_token"):
+        return self._apply_refreshed_tokens(token, {"access_token": "rotated", "refresh_token": "next"}, event)
 
     def update_account(self, token, values, quiet=False):
         token = self.aliases.get(token, token)
@@ -68,6 +95,7 @@ class Service:
             return token
         account = self.accounts.pop(token)
         account.update({k: v for k, v in values.items() if v})
+        account.update(last_token_refresh_error=None, last_token_refresh_error_at=None)
         replacement = account["access_token"]
         self.accounts[replacement] = account
         self.aliases[token] = replacement
@@ -124,6 +152,135 @@ class AccountRecoveryTest(unittest.TestCase):
     def login(self, service, token="old", event="auto_relogin_after_refresh", progress=None):
         a = service.get_account(token)
         service._password_re_login_thread(token, a["email"], a.get("password", ""), event, progress)
+
+    def test_reimport_preserves_grant_and_only_new_grant_clears_rejection(self):
+        old = account(last_token_refresh_error="invalid_grant", last_token_refresh_error_at=NOW.isoformat())
+        service = Service([old])
+        self.install(service)
+        for value in ("", "   ", old["refresh_token"], "replacement"):
+            payload = service._prepare_account_payload({"access_token": "old", "refresh_token": value})
+            merged = {**old, **payload}
+            self.assertEqual(merged["refresh_token"], value.strip() or old["refresh_token"])
+            self.assertEqual(bool(merged["last_token_refresh_error"]), value != "replacement")
+            self.assertEqual(bool(merged["last_token_refresh_error_at"]), value != "replacement")
+
+    def test_relogin_without_a_replacement_keeps_the_rejected_grant_blocked(self):
+        old = account(last_token_refresh_error="invalid_grant", last_token_refresh_error_at=NOW.isoformat())
+        for value in ("", old["refresh_token"], "replacement"):
+            with self.subTest(value=value):
+                service = Service([old])
+                recovery = self.install(service)
+                with patch.object(module.subprocess, "run", return_value=worker_result(refresh_token=value)):
+                    self.login(service, event="manual_relogin")
+                saved = service.get_account("new")
+                self.assertEqual(saved["status"], "正常")
+                self.assertEqual(saved["refresh_token"], value or old["refresh_token"])
+                self.assertEqual(recovery.rejected(saved), value != "replacement")
+                self.assertEqual(bool(saved["last_token_refresh_error_at"]), value != "replacement")
+
+    def test_idle_quota_sweep_is_separate_from_expiry_and_recovery(self):
+        expired = NOW.timestamp() - 1
+        service = Service([
+            account("idle", status="正常"), account("expired", status="正常", exp=expired, refresh_token=""),
+            account("confirm", status="正常", invalid_count=1), account("disabled", status="禁用", exp=expired),
+            account("cooling", exp=expired, last_credential_recovery_at=NOW.isoformat()),
+            account("rejected", password="", last_token_refresh_error="invalid_grant"),
+        ])
+        self.install(service)
+        self.assertEqual(service.list_normal_tokens(), ["idle", "expired", "confirm"])
+        self.assertEqual(service.list_normal_tokens(), [])
+        self.assertEqual(service.list_expiring_access_tokens(), ["expired", "confirm"])
+        self.config.update({"auto_relogin_after_refresh": False})
+        with patch.object(module, "utcnow", return_value=NOW + timedelta(hours=6)):
+            self.assertEqual(service.list_normal_tokens(), ["idle", "expired", "confirm"])
+
+    def test_renewal_uses_expiry_and_caps_lead_for_short_lived_tokens(self):
+        service = Service([])
+        self.install(service)
+        due_at = service._refresh_token_keepalive_due_at
+        for hours, remaining, due in [(240, 97, False), (240, 96, True), (2, 2, False), (2, 1, True), (2, 0, False)]:
+            with self.subTest(hours=hours, remaining=remaining):
+                exp = NOW + timedelta(hours=remaining)
+                a = account(status="正常", issued_at=exp - timedelta(hours=hours), exp=exp.timestamp())
+                service.accounts["old"] = a
+                self.assertEqual(due_at(a, NOW) is not None, due)
+        opaque = account(status="限流", fallback_due=NOW)
+        service.accounts["old"] = opaque
+        self.assertEqual(due_at(opaque, NOW), NOW)
+        for fields in ({"status": "禁用"}, {"status": "异常"}, {"refresh_token": ""}, {"recent_error": True},
+                       {"last_token_refresh_error": "oauth_refresh_http_400: refresh_token_reused"}):
+            self.assertIsNone(due_at({**opaque, **fields}, NOW))
+
+    def test_queued_renewal_rechecks_rotation_and_forced_retry_respects_rejection(self):
+        service = Service([account(status="正常", exp=NOW.timestamp() + 3600, issued_at=NOW)])
+        recovery = self.install(service)
+        with patch.object(recovery, "original_refresh", wraps=recovery.original_refresh) as refresh:
+            self.assertEqual(service.refresh_access_token("old"), "old")
+            self.assertEqual(service.refresh_access_token("old", force=True, event="refresh_token_keepalive"), "old")
+            service.update_account("old", {"last_token_refresh_error": "invalid_grant"})
+            self.assertEqual(service.refresh_access_token("old", force=True), "old")
+            service.update_account("old", {"last_token_refresh_error": None, "issued_at": NOW - timedelta(hours=2)})
+            self.assertEqual(service.refresh_access_token("old", force=True, event="refresh_token_keepalive"), "rotated")
+            self.assertEqual(service.refresh_access_token("old", force=True), "rotated")
+            self.assertEqual(service.get_account("old")["refresh_token"], "next")
+            self.assertEqual(refresh.call_count, 1)
+
+    def test_renewal_history_counts_only_committed_grants_and_redacts_errors(self):
+        service = Service([account(status="正常", exp=NOW.timestamp() + 864000, issued_at=NOW)])
+        self.install(service)
+        listed = service.list_accounts()[0]
+        self.assertEqual(listed["next_renewal_at"], NOW.timestamp() + 6 * 86400)
+        self.assertNotIn("next_renewal_at", service.get_account("old"))
+        service.refresh_access_token("old")
+        self.assertNotIn("renewal_history", service.get_account("old"))
+        for i in range(12):
+            service._record_token_refresh_error("old", "refresh_token_keepalive", "timeout private-secret")
+        failed = service.get_account("old")
+        self.assertEqual(len(failed["renewal_history"]), 10)
+        self.assertNotIn("private-secret", json.dumps(failed["renewal_history"]))
+        self.assertEqual(failed["renewal_history"][0]["result"], "network")
+        self.assertTrue(failed["renewal_history"][0]["background"])
+        self.assertEqual(failed["renewal_retry_at"], (NOW + timedelta(hours=6)).isoformat())
+        self.assertEqual(service.refresh_access_token("old", force=True), "old")
+        with patch.object(module, "utcnow", return_value=NOW + timedelta(hours=7)):
+            self.assertEqual(service.refresh_access_token("old", force=True), "rotated")
+        saved = service.get_account("rotated")
+        self.assertEqual(saved["renewal_history"][0]["result"], "success")
+        self.assertIsNone(saved["renewal_retry_at"])
+        self.assertEqual(saved["renewal_failures"], 0)
+        with patch.object(module.subprocess, "run", return_value=worker_result()):
+            self.login(service, "rotated", "manual_relogin")
+        self.assertEqual(service.get_account("new")["renewal_history"], saved["renewal_history"])
+
+    def test_retry_hints_and_quota_cooldown_survive_reload(self):
+        service = Service([account(status="正常"), account("limited", status="限流",
+                          restore_at=(NOW + timedelta(hours=1)).isoformat())])
+        recovery = self.install(service)
+        self.assertEqual(service.list_limited_tokens(), [])
+        with patch.object(recovery, "original_fetch", side_effect=RuntimeError("HTTP 429 retry-after: 7200")):
+            with self.assertRaises(RuntimeError):
+                service.fetch_remote_info("old")
+        self.assertEqual(service.get_account("old")["check_retry_at"], (NOW + timedelta(hours=2)).isoformat())
+        restarted = Service(service.list_accounts())
+        self.install(restarted)
+        self.assertEqual(restarted.list_normal_tokens(), [])
+        with patch.object(module, "utcnow", return_value=NOW + timedelta(hours=2)):
+            self.assertEqual(restarted.list_normal_tokens(), ["old"])
+            self.assertEqual(restarted.list_limited_tokens(), ["limited"])
+            restarted.fetch_remote_info("old")
+            self.assertIsNone(restarted.get_account("old")["check_retry_at"])
+            self.assertEqual(restarted.list_normal_tokens(), [])
+
+    def test_invalid_password_and_verification_challenge_require_manual_action(self):
+        for error in ("invalid_password", "need_verification_code", "invalid_totp_secret_base32"):
+            service = Service([account(last_credential_recovery_error=error)])
+            self.install(service)
+            self.assertEqual(service.list_normal_tokens(), [])
+            with patch.object(module.subprocess, "run", return_value=worker_result()) as run:
+                self.login(service)
+                run.assert_not_called()
+                self.login(service, event="manual_relogin")
+                self.assertIsNone(service.get_account("new")["last_credential_recovery_error"])
 
     def test_migrates_retention_once_without_resetting_later_preferences(self):
         service = Service([account()])
@@ -217,10 +374,10 @@ class AccountRecoveryTest(unittest.TestCase):
         service.fail_fetch = True
         with self.assertRaises(RuntimeError):
             service.fetch_remote_info("refresh-only")
-        self.assertEqual(service.list_normal_tokens(), ["normal", "password-only"])
+        self.assertEqual(service.list_normal_tokens(), ["password-only"])
         self.assertEqual(len(service.accounts), 5)
         service.update_account("password-only", {"last_credential_recovery_error": "account_deactivated"})
-        self.assertEqual(service.list_normal_tokens(), ["normal"])
+        self.assertEqual(service.list_normal_tokens(), [])
         with patch.object(module.subprocess, "run") as run:
             self.login(service, "password-only")
         self.assertFalse(run.called)

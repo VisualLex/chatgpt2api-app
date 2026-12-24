@@ -79,6 +79,10 @@
 .c2a-card-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .c2a-account-filter{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;white-space:nowrap}
 .c2a-account-filter select{padding:7px 10px;border:1px solid var(--control-line);border-radius:9px;background:var(--surface);color:var(--ink);font:inherit}
+.c2a-healthcell{display:grid;gap:4px;justify-items:center}.c2a-healthcell small{color:var(--muted);font-size:10px;white-space:nowrap}
+.c2a-health-summary{display:flex;align-items:center;gap:10px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface-muted);flex-wrap:wrap}.c2a-health-summary small{color:var(--muted);margin-left:auto}
+.c2a-health-grid{display:grid;grid-template-columns:minmax(130px,.45fr) minmax(180px,1fr);gap:10px 16px;margin:17px 0}.c2a-health-grid dt{color:var(--muted);font-size:12px}.c2a-health-grid dd{margin:0;font-size:12px;color:var(--text-strong)}
+.c2a-health-history{display:grid;gap:7px}.c2a-health-history-row{display:grid;grid-template-columns:180px 1fr 100px;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:8px}.c2a-health-history-row small{color:var(--muted)}
 .c2a-checkcell{width:36px;text-align:center!important}
 .c2a-checkcell input{width:16px;height:16px;margin:0;vertical-align:middle;accent-color:var(--blue);cursor:pointer}
 .c2a-checkcell input:disabled{cursor:default}
@@ -119,7 +123,7 @@
 .c2a-dialog-tabs button.selected{border-color:var(--blue);color:var(--blue);font-weight:650}
 .c2a-modal button:focus-visible,.c2a-account-tools button:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
 @media(max-width:1000px){.c2a-workspace>.c2a-sectiontitle{align-items:flex-start;flex-direction:column}.c2a-account-tools{justify-content:flex-start}}
-@media(max-width:600px){.c2a-modal,.c2a-modal.wide{width:calc(100vw - 20px);max-height:calc(100dvh - 20px);border-radius:12px}.c2a-modal-surface{max-height:calc(100dvh - 22px)}.c2a-modal-head{padding:15px 16px}.c2a-modal-body{padding:16px}.c2a-modal-foot{padding:12px 16px}.c2a-modal-foot>span{max-width:210px}.c2a-quota-notice,.c2a-task-notice{align-items:flex-start;flex-direction:column}.c2a-modal .c2a-formrow input{min-width:0;flex-basis:100%}.c2a-modal .c2a-button{white-space:normal}.c2a-account-tools{gap:6px}.c2a-account-tools .c2a-button{padding:8px 10px}}
+@media(max-width:600px){.c2a-modal,.c2a-modal.wide{width:calc(100vw - 20px);max-height:calc(100dvh - 20px);border-radius:12px}.c2a-modal-surface{max-height:calc(100dvh - 22px)}.c2a-modal-head{padding:15px 16px}.c2a-modal-body{padding:16px}.c2a-modal-foot{padding:12px 16px}.c2a-modal-foot>span{max-width:210px}.c2a-quota-notice,.c2a-task-notice{align-items:flex-start;flex-direction:column}.c2a-modal .c2a-formrow input{min-width:0;flex-basis:100%}.c2a-modal .c2a-button{white-space:normal}.c2a-account-tools{gap:6px}.c2a-account-tools .c2a-button{padding:8px 10px}.c2a-health-summary small{margin-left:0;flex-basis:100%}.c2a-health-grid{grid-template-columns:1fr 1.3fr}.c2a-health-history-row{grid-template-columns:1fr 1fr}.c2a-health-history-row small{grid-column:1/-1}}
 
 /* Theme controls and restrained terminal details. */
 .c2a-theme-toggle{display:inline-flex;align-items:center;justify-content:center;gap:7px}

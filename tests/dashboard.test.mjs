@@ -31,7 +31,7 @@ function loadPanel(globals={}){
   };
   let moduleExports=null;
   const source=fs.readFileSync(new URL('../lib/client.js',import.meta.url),'utf8');
-  vm.runInNewContext(source,{URL,URLSearchParams,AbortController,setTimeout,clearTimeout,...globals,__ModuleLoader__:{load:({factory})=>{moduleExports=factory(id=>{if(id!=='react')throw Error('Missing '+id);return React})}}});
+  vm.runInNewContext(source,{URL,URLSearchParams,AbortController,TextEncoder,setTimeout,clearTimeout,...globals,__ModuleLoader__:{load:({factory})=>{moduleExports=factory(id=>{if(id!=='react')throw Error('Missing '+id);return React})}}});
   const slots=[];
   moduleExports.apply({slots:{inject(_name,cb){return cb()},register(def,component){slots.push({def,component});return()=>{}}}});
   const root=slots.find(x=>x.def.name==='main').component;
@@ -749,6 +749,62 @@ test('account status filtering precedes pagination and reconciles selection, del
   tree=setTaskField(ui,'账号状态','');
   assert.match(ui.text(tree),/共 33 个账号 · 1–10 条/);
   assert.match(ui.text(tree),/account1@example.test/);
+});
+
+test('refresh status combines with account status before paging and reconciles after reload',async()=>{
+  const {ui,replaceItems}=await poolFixture(0);
+  const items=Array.from({length:15},(_,i)=>({ref:String(i+1),email:'row'+i+'@example.test',
+    status:i?'normal':'limited',refresh_token_status:i<13?'missing':i===13?'present':'invalid'}));
+  replaceItems(items);clickButton(ui,'刷新账号列表');await flushPanel();
+  assert.match(ui.text(setTaskField(ui,'Refresh Token 状态','missing')),/共 13 个账号（全部 15 个）/);
+  assert.match(ui.text(setTaskField(ui,'账号状态','normal')),/共 12 个账号（全部 15 个）/);
+  assert.match(ui.text(clickButton(ui,'下一页')),/11–12 条/);
+  replaceItems(items.slice(10));clickButton(ui,'刷新账号列表');await flushPanel();
+  assert.match(ui.text(ui.render()),/共 3 个账号（全部 5 个） · 1–3 条/);
+  for(const [state,row,label] of [['present',13,'已获取'],['invalid',14,'已失效']]){
+    const tree=setTaskField(ui,'Refresh Token 状态',state);
+    const body=ui.find(tree,n=>n.type==='tbody');
+    assert.equal(body.children.length,1);
+    assert.match(ui.text(body),new RegExp('row'+row+'@example.test.*'+label));
+  }
+});
+
+test('health filter and details show classified recovery state without token fields',async()=>{
+  const {ui,replaceItems}=await poolFixture(0);
+  const items=[
+    {ref:'a'.repeat(64),email:'manual@example.test',status:'异常',quota:0,refresh_token_status:'invalid',
+      health:{reason:'invalid_password',manual:true,history:[],expiresAt:'2026-12-25T01:00:00.000Z',retryAt:null}},
+    {ref:'b'.repeat(64),email:'healthy@example.test',status:'normal',quota:4,refresh_token_status:'present',
+      health:{reason:'ok',manual:false,history:[{at:'2026-12-24T01:00:00.000Z',result:'success',background:true}],expiresAt:'2026-12-30T01:00:00.000Z',nextRenewalAt:'2026-12-27T01:00:00.000Z'}}
+  ];
+  replaceItems(items);clickButton(ui,'刷新账号列表');await flushPanel();
+  let tree=setTaskField(ui,'账号健康状态','manual');
+  assert.match(ui.text(tree),/共 1 个账号/);assert.match(ui.text(tree),/manual@example.test/);
+  const healthButton=findButton(ui,'健康',tree);healthButton.props.onClick();tree=ui.render();
+  assert.ok(dialog(ui,tree));assert.match(ui.text(dialog(ui,tree)),/密码错误/);assert.match(ui.text(dialog(ui,tree)),/暂无续期记录/);
+  clickButton(ui,'关闭');tree=setTaskField(ui,'账号健康状态','healthy');
+  assert.match(ui.text(tree),/healthy@example.test/);assert.doesNotMatch(ui.text(tree),/manual@example.test/);
+  assert.doesNotMatch(ui.text(tree),/private-access|private-refresh/);
+});
+
+test('TXT completion is opt-in, resets after submission and separates grant and enrollment totals',async()=>{
+  const result={total:3,succeeded:2,failed:0,poolSkipped:1,refreshTokenReceived:1,enrolled:{added:2}};
+  const {ui,requests}=await poolFixture(0,{handle:r=>{
+    if(r.path==='/local/tasks')return {task:taskRecord({type:'authorize',status:'queued'})};
+    if(r.path==='/local/tasks/'+TASK_ID)return {task:taskRecord({type:'authorize',result})};
+  }});
+  clickButton(ui,'＋ 导入账号');selectImportMode(ui,'email');
+  const checked=()=>ui.find(ui.render(),n=>n.props['aria-label']==='补全 Refresh Token').props.checked;
+  assert.equal(checked(),false);
+  const text='user@example.test----example----aux';
+  setTaskField(ui,'一行一条账号凭据文本',text);
+  setCheckbox(ui,'补全 Refresh Token');
+  await findButton(ui,'导入并授权入池').props.onClick();
+  assert.deepEqual(requests.find(r=>r.path==='/local/tasks').body.params,{text,completeRefreshToken:true});
+  assert.equal(checked(),false);
+  const polling=ui.effects().find(e=>e.deps?.[1]===TASK_ID);
+  const cleanup=polling.fn();await flushPanel();cleanup();
+  assert.match(ui.text(dialog(ui)),/成功入池 2 个.*重复跳过 1 个.*Refresh Token 已获取 1，未获取 1.*重新登录选中/);
 });
 
 test('selection spans pages and page select-all only affects the visible page',async()=>{

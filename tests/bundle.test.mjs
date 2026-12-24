@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const root=path.resolve(import.meta.dirname,'..');
 test('standalone package launches local management without a plugin manifest',()=>{
   const pkg=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8'));
-  assert.equal(pkg.name,'chatgpt2api-app');assert.equal(pkg.version,'0.6.3');
+  assert.equal(pkg.name,'chatgpt2api-app');assert.equal(pkg.version,'0.6.4');
   assert.equal(pkg.dsh,undefined);
   assert.equal(pkg.scripts.start,'node scripts/launch.mjs');
   assert.ok(!pkg.files.includes('cordis.patch.yml'));

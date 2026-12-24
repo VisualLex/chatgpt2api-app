@@ -67,6 +67,27 @@ test('fetch health and accounts without browser admin key, never leak upstream c
   assert.doesNotMatch(JSON.stringify(res.body),/upstream_access_token|refreshsecret|idsecret/);
   assert.ok(headerStore.every(x=>x===`Bearer ${SECRET}`));
 });
+test('pool only exposes refresh status and distinguishes rejected grants from network failures',async()=>{
+  const items=['','INVALID_GRANT','refresh_token_reused','network timeout','refresh_token_revoked'].map((error,i)=>({
+    access_token:'private-access-'+i,refresh_token:i?'private-refresh':'  ',last_token_refresh_error:error+' private-detail'
+  }));
+  const handler=createAdminHandler({baseUrl:'http://127.0.0.1:38650',secret:SECRET,fetcher:async()=>Response.json({items})});
+  const result=await handler.execute({path:'/api/accounts'});
+  assert.deepEqual(result.items.map(a=>a.refresh_token_status),['missing','invalid','invalid','present','invalid']);
+  assert.doesNotMatch(JSON.stringify(result),/private-|INVALID_GRANT|last_token_refresh_error/);
+});
+test('pool health is classified, dated, and history is capped without exposing credentials',async()=>{
+  const handler=createAdminHandler({baseUrl:'http://127.0.0.1:38650',secret:SECRET,fetcher:async()=>Response.json({items:[{
+    access_token:'private-access',refresh_token:'private-refresh',email:'health@example.test',status:'异常',
+    access_expires_at:Math.floor(Date.now()/1000)+86400,last_token_refresh_error:'invalid_grant',
+    renewal_history:Array.from({length:12},(_,i)=>({at:new Date(Date.now()-i*1000).toISOString(),result:i?'network':'rejected',background:true}))
+  }]})});
+  const result=await handler.execute({path:'/api/accounts'});
+  const item=result.items[0];
+  assert.equal(item.health.reason,'rejected');assert.equal(item.health.manual,true);
+  assert.equal(item.health.history.length,10);assert.ok(item.health.expiresAt);
+  assert.doesNotMatch(JSON.stringify(result),/private-/);
+});
 test('account deletion and refresh use opaque reference resolved by Host only',async()=>{
   const res=await call({path:'/api/accounts'});const ref=res.body.items[0].ref;
   const removed=await call({path:'/api/accounts',method:'DELETE',body:{tokens:[ref]}});
@@ -670,6 +691,66 @@ test('authorization history stores no credentials and retry processes only faile
   await taskHistory.waitForIdle();
   assert.equal(taskHistory.get(retry.id).status,'succeeded');
   assert.deepEqual(emails,['good@example.test','bad@example.test','bad@example.test']);assert.equal(vault.list().count,0);
+});
+
+test('optional refresh completion skips existing accounts and reports only successful grants',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-grants-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET}),seen=[],saved=[];
+  const line=name=>name+'@example.test----private-pass----private-aux----private-'+name;
+  vault.importText(line('existing'));
+  const {handler,taskHistory}=historyFixture(t,{vault,authenticator:async({accounts:[a]})=>{
+    seen.push(a.access_token);
+    return {results:[{id:a.id,ok:true,access_token:a.access_token||'private-new',refresh_token:a.email.startsWith('new@')?'private-issued':''}]};
+  },fetcher:async(url,opts)=>{
+    if(opts.method==='GET')return Response.json({items:[{email:'EXISTING@example.test',access_token:'private-alias'}]});
+    saved.push(JSON.parse(opts.body).accounts[0].refresh_token);
+    return Response.json({added:1,errors:[]});
+  }});
+  const submit=async(params,id)=>{
+    const {task}=await submitHistory(handler,'authorize',params,id);
+    await taskHistory.waitForIdle();return taskHistory.get(task.id);
+  };
+  await assert.rejects(()=>submit({text:line('new'),completeRefreshToken:'false'},'invalid-option'),/参数无效/);
+  const normal=await submit({text:line('default')},'normal-import');
+  assert.equal(normal.result.refreshTokenReceived,undefined);
+  const skip=[line('existing'),line('alias')];
+  const allSkipped=await submit({text:skip.join('\n'),completeRefreshToken:true},'skip-existing');
+  assert.equal(allSkipped.status,'succeeded');
+  assert.equal(allSkipped.result.processed,2);assert.equal(allSkipped.result.poolSkipped,2);
+  const text=[...skip,line('new'),line('none'),line('supplied')+'----private-supplied-grant',line('new')].join('\n');
+  const done=await submit({text,completeRefreshToken:true},'mixed-import');
+  assert.deepEqual(seen,['private-default','','','private-supplied']);
+  assert.deepEqual(saved,['','private-issued','','private-supplied-grant']);
+  assert.deepEqual(vault.list().items.map(x=>x.email),['existing@example.test']);
+  const r=done.result;
+  assert.deepEqual([r.total,r.processed,r.succeeded,r.refreshTokenReceived,r.poolSkipped,r.duplicates],[5,5,3,2,2,1]);
+  assert.doesNotMatch(JSON.stringify(done),/private-|access_token|refresh_token/);
+});
+
+test('completion stops before staging if the pool cannot be checked and hides upstream details',async t=>{
+  const {handler,taskHistory}=historyFixture(t,{vault:{},authenticator:async()=>assert.fail('must not authorize'),
+    fetcher:async()=>new Response('private-upstream-detail',{status:502})});
+  await assert.rejects(()=>submitHistory(handler,'authorize',{text:'a@example.test----secret----aux',completeRefreshToken:true},'check-grant-pool'),
+    err=>err.status===502&&err.message==='无法核对已有账号，请刷新后重试');
+  assert.equal(taskHistory.list().total,0);
+});
+
+test('retry preserves completion choice and rechecks pool membership before authorization',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-grant-retry-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET}),items=[];
+  const {handler,taskHistory}=historyFixture(t,{vault,fetcher:async()=>Response.json({items}),authenticator:async({accounts:[a]})=>({
+    results:[{id:a.id,ok:false,error:'private-details'}]
+  })});
+  const {task}=await submitHistory(handler,'authorize',{text:'a@example.test----secret----aux----private-token',completeRefreshToken:true},'grant-first');
+  await taskHistory.waitForIdle();
+  assert.equal(taskHistory.get(task.id).status,'failed');
+  assert.doesNotMatch(JSON.stringify(taskHistory.get(task.id)),/private-/);
+  items.push({email:'a@example.test',access_token:'other'});
+  const {task:retry}=await handler.execute({path:'/local/tasks/'+task.id+'/retry',method:'POST',body:{requestId:'grant-retry'}});
+  await taskHistory.waitForIdle();
+  assert.equal(retry.params.completeRefreshToken,true);
+  assert.equal(taskHistory.get(retry.id).result.poolSkipped,1);
+  assert.equal(vault.list().count,1);
 });
 
 test('failed enrollment preserves encrypted credentials for an explicit retry',async t=>{

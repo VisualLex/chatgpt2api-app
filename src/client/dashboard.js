@@ -28,7 +28,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
   const taskKind=task=>task?.status==='succeeded'?'success':['failed','interrupted'].includes(task?.status)?'danger':task?.status==='partial'?'warning':'neutral';
   const requestId=()=>globalThis.crypto?.randomUUID?.()||`ui-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   function taskDuration(task){const start=Date.parse(task?.startedAt||task?.createdAt),end=task?.finishedAt?Date.parse(task.finishedAt):Date.now();if(!Number.isFinite(start)||!Number.isFinite(end))return '—';const seconds=Math.max(0,Math.floor((end-start)/1000));return seconds<60?`${seconds} 秒`:`${Math.floor(seconds/60)} 分 ${seconds%60} 秒`}
-  function taskSummary(task){const r=task?.result||{},p=task?.progress||{};if(task?.type==='api_request')return (r.httpStatus?`HTTP ${r.httpStatus}`:TASK_STATUSES[task.status]||'等待结果')+(r.usage?.total_tokens!==undefined?` · ${r.usage.total_tokens} Token`:'');if(task?.type==='authorize')return r.total!==undefined?`成功 ${r.succeeded||0} · 失败 ${r.failed||0} · 跳过 ${(r.duplicates||0)+(r.enrolled?.skipped||0)}`+(r.invalid?` · 格式错误 ${r.invalid}`:''):'等待授权结果';if(task?.type==='quota')return `${r.processed??p.processed??0} / ${r.total??p.total??'—'} · 异常 ${r.errorCount??p.errorCount??0}`;if(task?.type==='relogin')return `${r.processed??p.processed??0} / ${r.total??p.total??'—'} · 成功 ${r.succeeded??p.succeeded??0} · 失败 ${r.failed??p.failed??0} · 跳过 ${r.skipped??p.skipped??0}`;return task?.status==='succeeded'?'生成完成':TASK_STATUSES[task?.status]||'等待结果'}
+  function taskSummary(task){const r=task?.result||{},p=task?.progress||{};if(task?.type==='api_request')return (r.httpStatus?`HTTP ${r.httpStatus}`:TASK_STATUSES[task.status]||'等待结果')+(r.usage?.total_tokens!==undefined?` · ${r.usage.total_tokens} Token`:'');if(task?.type==='authorize')return r.total!==undefined?`成功 ${r.succeeded||0} · 失败 ${r.failed||0} · 跳过 ${(r.poolSkipped||0)+(r.duplicates||0)+(r.enrolled?.skipped||0)}`+(r.invalid?` · 格式错误 ${r.invalid}`:'')+grantSummary(r):'等待授权结果';if(task?.type==='quota')return `${r.processed??p.processed??0} / ${r.total??p.total??'—'} · 异常 ${r.errorCount??p.errorCount??0}`;if(task?.type==='relogin')return `${r.processed??p.processed??0} / ${r.total??p.total??'—'} · 成功 ${r.succeeded??p.succeeded??0} · 失败 ${r.failed??p.failed??0} · 跳过 ${r.skipped??p.skipped??0}`;return task?.status==='succeeded'?'生成完成':TASK_STATUSES[task?.status]||'等待结果'}
   const MAX_FILE_SIZE=12*1024*1024;
   function urlClean(value){
     try{const u=new URL(String(value).trim());if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.pathname!=='/'||u.search||u.hash)return null;return u.origin}catch{return null}
@@ -88,6 +88,64 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
   function maskToken(v){if(typeof v!=='string'||!v)return '—';return v.slice(0,5)+'••••'+v.slice(-4)}
   function accountToken(a){return String(a?.ref||'')}
   function accountStatus(a){return String(a?.status||'—').trim().toLowerCase()||'—'}
+  const refreshLabels={present:'已获取',missing:'未获取',invalid:'已失效'};
+  const healthLabels={ok:'健康',missing:'缺少刷新凭据',rejected:'刷新凭据失效',expired:'Access Token 已到期',limited:'额度/限流',network:'网络异常',upstream:'上游异常',rate_limit:'请求受限',renewal_failed:'续期失败',check_failed:'检查失败',recovery_failed:'恢复失败',invalid_password:'密码错误',need_verification_code:'需要验证码',mfa_challenge_requires_totp_secret:'需要二次验证',invalid_totp_secret_base32:'二次验证密钥无效',unsupported_country_region_territory:'地区不支持',account_deactivated:'账号已停用',disabled:'已禁用',unknown:'待确认',failed:'处理失败'};
+  const healthKinds={ok:'success',limited:'warning',network:'warning',upstream:'warning',rate_limit:'warning',missing:'neutral',expired:'warning',rejected:'danger',renewal_failed:'danger',check_failed:'warning',recovery_failed:'danger',invalid_password:'danger',need_verification_code:'danger',mfa_challenge_requires_totp_secret:'danger',invalid_totp_secret_base32:'danger',unsupported_country_region_territory:'danger',account_deactivated:'danger',disabled:'neutral',unknown:'warning',failed:'danger'};
+  const healthFilterLabels={manual:'待人工处理',attention:'需要关注',healthy:'健康'};
+  function healthReason(a){return String(a?.health?.reason||'unknown')}
+  function healthLabel(a){return healthLabels[healthReason(a)]||'待确认'}
+  function healthKind(a){return healthKinds[healthReason(a)]||'neutral'}
+  function matchingAccounts(items,status,refresh,healthFilter){
+    return items.filter(a=>(!status||accountStatus(a)===status)&&(!refresh||a.refresh_token_status===refresh)&&
+      (!healthFilter||(healthFilter==='manual'?a.health?.manual===true:healthFilter==='healthy'?healthReason(a)==='ok':healthReason(a)!=='ok')));
+  }
+  function healthDate(value){
+    if(!value)return '暂无记录';
+    const date=new Date(value);
+    return Number.isNaN(date.getTime())?'暂无记录':formatKeyDate(date.toISOString());
+  }
+  function healthHistory(a){return Array.isArray(a?.health?.history)?a.health.history:[]}
+  function grantSummary(result){
+    if(result?.refreshTokenReceived===undefined)return '';
+    return ` · 入池账号中 Refresh Token 已获取 ${result.refreshTokenReceived}，未获取 ${result.succeeded-result.refreshTokenReceived}`;
+  }
+  function credentialResult(r){
+    if(!r)return null;
+    const skipped=(r.poolSkipped||0)+(r.enrolled?.skipped||0)+(r.duplicates||0);
+    return h('div',{className:'c2a-info',role:'status'},
+      r.succeeded===undefined?`加密暂存 ${r.added||0} 条，重复跳过 ${r.skipped||0} 条，格式错误 ${r.invalid||0} 行。`:
+        `成功入池 ${r.succeeded} 个（新增 ${r.enrolled?.added||0}，刷新 ${r.enrolled?.refreshed||0}），失败 ${r.failed||0} 个，重复跳过 ${skipped} 个`+grantSummary(r),
+      r.poolSkipped?h('p',null,'已有账号已跳过。如需更新，请在号池中筛选「未获取」或「已失效」，勾选后点击「重新登录选中」。'):null,
+      r.errors?.length?h('ul',null,...r.errors.map((x,i)=>h('li',{key:i},`第 ${x.line} 行：${x.reason}`))):null,
+      r.failures?.length?h('ul',null,...r.failures.map((x,i)=>h('li',{key:i},`${x.email}：${x.error}`))):null
+    );
+  }
+  function healthDetail(account){
+    const health=account?.health||{},history=healthHistory(account);
+    return h('div',{className:'c2a-health-detail'},
+      h('div',{className:'c2a-health-summary'},
+        h(Chip,{kind:healthKind(account)},healthLabel(account)),
+        h('span',null,account?.email||'—'),
+        h('small',null,health.manual?'需要人工处理':'后台会按重试时间继续检查')
+      ),
+      h('dl',{className:'c2a-health-grid'},
+        h('dt',null,'Access Token 到期'),h('dd',null,healthDate(health.expiresAt)),
+        h('dt',null,'预计下次续期'),h('dd',null,healthDate(health.nextRenewalAt)),
+        h('dt',null,'最近使用'),h('dd',null,healthDate(health.lastUsedAt)),
+        h('dt',null,'额度恢复'),h('dd',null,healthDate(health.restoreAt)),
+        h('dt',null,'下一次重试'),h('dd',null,healthDate(health.retryAt))
+      ),
+      h('h3',null,'最近续期记录'),
+      history.length?h('div',{className:'c2a-health-history'},...history.map((entry,index)=>
+        h('div',{className:'c2a-health-history-row',key:index},
+          h('span',null,healthDate(entry.at)),
+          h(Chip,{kind:entry.result==='success'?'success':entry.result==='rejected'?'danger':'warning'},healthLabels[entry.result]||entry.result),
+          h('small',null,entry.background?'后台保活':'主动检查')
+        )
+      )):h('p',{className:'c2a-help'},'暂无续期记录；旧账号需要下一次真实续期后才会开始记录。'),
+      health.manual?h('p',{className:'c2a-alert'},'当前账号需要人工处理。请根据上面的原因更新登录资料或重新授权，系统不会重复尝试同一个明确失败。'):null
+    );
+  }
   function copyToClipboard(text, onSuccess){
     if(!text)return;
     function fallback(){
@@ -232,6 +290,10 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     const [accountPage,setAccountPage]=usePanelState('accountPage',1);
     const [accountPageSize,setAccountPageSize]=usePanelState('accountPageSize',10);
     const [accountStatusFilter,setAccountStatusFilter]=usePanelState('accountStatusFilter','');
+    const [refreshFilter,setRefreshFilter]=usePanelState('refreshFilter','');
+    const [healthFilter,setHealthFilter]=usePanelState('healthFilter','');
+    const [healthAccount,setHealthAccount]=useState(null);
+    const [completeRefreshToken,setCompleteRefreshToken]=useState(false);
     const [newToken,setNewToken]=usePanelState('newToken','');
     const [credentialText,setCredentialText]=usePanelState('credentialText','');
     const [credentialItems,setCredentialItems]=usePanelState('credentialItems',[]);
@@ -313,7 +375,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     const selectedAccountRefs=accountSelection.filter(ref=>accountRefs.has(ref));
     const selectedAccountSet=new Set(selectedAccountRefs);
     const accountStatuses=[...new Set([...pool.items.map(accountStatus),...(accountStatusFilter?[accountStatusFilter]:[])])];
-    const filteredAccounts=pool.items.filter(a=>!accountStatusFilter||accountStatus(a)===accountStatusFilter);
+    const filteredAccounts=matchingAccounts(pool.items,accountStatusFilter,refreshFilter,healthFilter);
     const accountPageCount=Math.max(1,Math.ceil(filteredAccounts.length/accountPageSize));
     const currentAccountPage=Math.min(accountPageCount,Math.max(1,accountPage));
     const accountPageStart=(currentAccountPage-1)*accountPageSize;
@@ -357,7 +419,8 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     }
     function changeTab(next){setAccountDialog('');closeHistoryDetail();setTab(next)}
     function openAccountDialog(next){setAccountDialog(next)}
-    function closeAccountDialog(){setAccountDialog('')}
+    function closeAccountDialog(){setAccountDialog('');setHealthAccount(null)}
+    function openHealthDialog(account){setHealthAccount(account);setAccountDialog('health')}
     function reload(){setHealth(x=>({...x,loading:true}));setRefreshTick(x=>x+1)}
     function refreshInBackground(){setRefreshTick(x=>x+1)}
     useEffect(()=>{
@@ -825,8 +888,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
         const refs=new Set(items.map(accountToken).filter(Boolean));
         setPool(x=>({...x,loading:false,loaded:true,items,error:'',message:silent?x.message:'已更新账号列表'}));
         setAccountSelection(prev=>prev.filter(ref=>refs.has(ref)));
-        const statusFilter=panelStore.get('accountStatusFilter');
-        const count=statusFilter?items.filter(a=>accountStatus(a)===statusFilter).length:items.length;
+        const count=matchingAccounts(items,panelStore.get('accountStatusFilter'),panelStore.get('refreshFilter'),panelStore.get('healthFilter')).length;
         setAccountPage(page=>Math.min(page,Math.max(1,Math.ceil(count/(panelStore.get('accountPageSize')||10)))));
         if(silent)refreshInBackground();else reload();
       }catch(e){if(revision===accountListRevision)setPool(x=>({...x,loading:false,error:shortError(e)}))}
@@ -841,19 +903,19 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
       setCredentialBusy(true);setCredentialError('');setCredentialFeedback(null);
       try{
         const r=await upstream('/local/credential-vault',{method:'POST',body:{text:credentialText},timeoutMs:40000});
-        setCredentialFeedback(r);setCredentialText('');await listCredentials();
+        setCredentialFeedback(r);setCredentialText('');setCompleteRefreshToken(false);await listCredentials();
       }catch(e){setCredentialError(shortError(e))}finally{setCredentialBusy(false)}
     }
     async function startAuthorization(params){
       if(panelStore.get('credentialBusy'))return;
       setCredentialBusy(true);setCredentialError('');setCredentialFeedback(null);
-      try{const task=await submitTask('authorize',params);setCredentialTaskId(task.id);setCredentialText('');await listCredentials()}
+      try{const task=await submitTask('authorize',params);setCredentialTaskId(task.id);setCredentialText('');setCompleteRefreshToken(false);await listCredentials()}
       catch(e){setCredentialError(shortError(e));setCredentialBusy(false)}
     }
     async function importAndAuthenticate(){
       if(!credentialText.trim()){setCredentialError('请输入每行一条的账号文本');return}
       if(new TextEncoder().encode(credentialText).length>1024*1024){setCredentialError('单次导入最多 1MB');return}
-      await startAuthorization({text:credentialText});
+      await startAuthorization({text:credentialText,completeRefreshToken});
     }
     async function authenticateCredential(item){if(item?.id)await startAuthorization({id:item.id})}
     async function authenticateAllCredentials(){if(credentialItems.length)await startAuthorization({all:true})}
@@ -1057,7 +1119,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
     return h('div',{className:'c2a-root','data-theme':theme},
       h('header',{className:'c2a-header'},
         h('div',{className:'c2a-brand'},h('span',{className:'c2a-logo'},h(LogoMark)),h('div',null,h('strong',null,'ChatGPT2API · 号池'),h('small',null,'跨平台 本地号池 · 通用 OpenAI 兼容接口'))),
-        h('div',{className:'c2a-headright'},h(Chip,{kind:serviceKind},serviceLabel),h('span',{className:'c2a-version'},online?'v'+(data.version||'—'):text('插件 v0.6.3','独立运行')),
+        h('div',{className:'c2a-headright'},h(Chip,{kind:serviceKind},serviceLabel),h('span',{className:'c2a-version'},online?'v'+(data.version||'—'):text('插件 v0.6.4','独立运行')),
           h('button',{type:'button',className:'c2a-button c2a-theme-toggle',onClick:toggleTheme,'aria-label':theme==='dark'?'切换为浅色主题':'切换为暗色主题',title:theme==='dark'?'切换为浅色主题':'切换为暗色主题'},h('span',{'aria-hidden':true},theme==='dark'?'☀':'☾'),h('span',null,theme==='dark'?'浅色':'暗色')),
           h(Btn,{onClick:reload,disabled:health.loading},health.loading?'检测中…':'刷新'))
       ),
@@ -1138,6 +1200,8 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
             h('div',{className:'c2a-task-notice',role:'status'},h('span',null,'账号授权正在后台执行…'),h(Btn,{onClick:()=>openAccountDialog('pending')},'查看进度')):null,
             h(Card,{title:`可用 Token 号池（${pool.items.length}）`,actions:h('div',{className:'c2a-card-actions'},
               h('label',{className:'c2a-account-filter'},'账号状态',h('select',{'aria-label':'账号状态',value:accountStatusFilter,disabled:doing||pool.loading,onChange:e=>{setAccountStatusFilter(e.target.value);changeAccountPage(1)}},h('option',{value:''},'全部状态'),...accountStatuses.map(status=>h('option',{key:status,value:status},status)))),
+              h('label',{className:'c2a-account-filter'},'Refresh Token',h('select',{'aria-label':'Refresh Token 状态',value:refreshFilter,disabled:doing||pool.loading,onChange:e=>{setRefreshFilter(e.target.value);changeAccountPage(1)}},h('option',{value:''},'全部'),...Object.entries(refreshLabels).map(([key,label])=>h('option',{key,value:key},label)))),
+              h('label',{className:'c2a-account-filter'},'健康',h('select',{'aria-label':'账号健康状态',value:healthFilter,disabled:doing||pool.loading,onChange:e=>{setHealthFilter(e.target.value);changeAccountPage(1)}},h('option',{value:''},'全部'),...Object.entries(healthFilterLabels).map(([key,label])=>h('option',{key,value:key},label)))),
               h(Btn,{onClick:deleteSelectedAccounts,danger:true,disabled:doing||pool.loading||!selectedAccountRefs.length},`批量删除（${selectedAccountRefs.length}）`),
               h(Btn,{onClick:refreshSelectedAccounts,disabled:doing||pool.loading||!selectedAccountRefs.length||selectedAccountRefs.length>200},`刷新选中（${selectedAccountRefs.length}）`),
               h(Btn,{onClick:reloginSelectedAccounts,disabled:doing||pool.loading||!selectedAccountRefs.length||selectedAccountRefs.length>200},`重新登录选中（${selectedAccountRefs.length}）`),
@@ -1145,16 +1209,18 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
               selectedAccountRefs.length?h('div',{className:'c2a-selection-bar'},h('span',{role:'status'},`已选 ${selectedAccountRefs.length} 个账号（跨页、跨筛选保留）`+(selectedAccountRefs.length>200?'；刷新和重新登录单次最多 200 个，请减少选择。':'')),h(Btn,{onClick:()=>setAccountSelection([]),disabled:doing||pool.loading},'清空选择')):null,
               filteredAccounts.length?h('div',{className:'c2a-tablewrap c2a-account-tablewrap'},h('table',{className:'c2a-table'},h('thead',null,h('tr',null,
                 h('th',{className:'c2a-checkcell'},h('input',{type:'checkbox',checked:allPageAccountsSelected,ref:node=>{if(node)node.indeterminate=!allPageAccountsSelected&&somePageAccountsSelected},'aria-checked':!allPageAccountsSelected&&somePageAccountsSelected?'mixed':allPageAccountsSelected,'aria-label':'选择本页全部账号',title:'仅选择或取消选择当前页',disabled:doing||pool.loading||!visibleAccountRefs.length,onChange:e=>selectAccountPage(e.target.checked)})),
-                ...['账号','类型','状态','剩余额度','操作'].map(t=>h('th',{key:t},t)))),h('tbody',null,...visibleAccounts.map((a,i)=>h('tr',{key:accountToken(a)||i,className:selectedAccountSet.has(accountToken(a))?'c2a-row-selected':''},
+                ...['账号','类型','状态','Refresh Token','健康','剩余额度','操作'].map(t=>h('th',{key:t},t)))),h('tbody',null,...visibleAccounts.map((a,i)=>h('tr',{key:accountToken(a)||i,className:selectedAccountSet.has(accountToken(a))?'c2a-row-selected':''},
                 h('td',{className:'c2a-checkcell'},h('input',{type:'checkbox',checked:selectedAccountSet.has(accountToken(a)),'aria-label':`选择账号 ${a?.email||a?.name||('账号 '+(accountPageStart+i+1))}`,disabled:doing||pool.loading||!accountToken(a),onChange:e=>selectAccount(accountToken(a),e.target.checked)})),
                 h('td',null,h('strong',null,String(a?.email||a?.name||('账号 '+(accountPageStart+i+1)))),h('small',null,maskToken(accountToken(a)))),
                 h('td',null,String(a?.type||a?.plan||'—')),
                 h('td',null,h(Chip,{kind:ACCOUNT_STATUS_KINDS[accountStatus(a)]||'neutral'},String(a?.status||'—'))),
+                h('td',null,h(Chip,{kind:a.refresh_token_status==='invalid'?'danger':a.refresh_token_status==='present'?'success':'neutral'},refreshLabels[a.refresh_token_status]||'未知')),
+                h('td',null,h('div',{className:'c2a-healthcell'},h(Chip,{kind:healthKind(a)},healthLabel(a)),a?.health?.retryAt?h('small',null,'重试 '+healthDate(a.health.retryAt)):null)),
                 h('td',null,number(a?.quota??a?.image_quota),Number(a?.quota??a?.image_quota??0)===0?h('small',null,a?.quota_check_failed?'最近查询失败':'请核对网络/额度'):null),
-                h('td',null,h('div',{className:'c2a-rowactions'},h(Btn,{onClick:()=>refreshAccount(a),disabled:doing||pool.loading},'检测'),h(Btn,{onClick:()=>deleteAccount(a),danger:true,disabled:doing||pool.loading},'删除')))
-              ))))):h('div',{className:'c2a-emptymini'},accountStatusFilter?'没有符合当前状态的账号。':'暂无账号，或尚未刷新列表。'),
+                h('td',null,h('div',{className:'c2a-rowactions'},h(Btn,{onClick:()=>openHealthDialog(a),disabled:doing||pool.loading},'健康'),h(Btn,{onClick:()=>refreshAccount(a),disabled:doing||pool.loading},'检测'),h(Btn,{onClick:()=>deleteAccount(a),danger:true,disabled:doing||pool.loading},'删除')))
+              ))))):h('div',{className:'c2a-emptymini'},healthFilter?'没有符合当前筛选的账号。':accountStatusFilter||refreshFilter?'没有符合当前状态的账号。':'暂无账号，或尚未刷新列表。'),
               h('div',{className:'c2a-pagination'},
-                h('span',null,`共 ${filteredAccounts.length} 个账号${accountStatusFilter?`（全部 ${pool.items.length} 个）`:''} · ${filteredAccounts.length?accountPageStart+1:0}–${Math.min(accountPageStart+accountPageSize,filteredAccounts.length)} 条`),
+                h('span',null,`共 ${filteredAccounts.length} 个账号${accountStatusFilter||refreshFilter||healthFilter?`（全部 ${pool.items.length} 个）`:''} · ${filteredAccounts.length?accountPageStart+1:0}–${Math.min(accountPageStart+accountPageSize,filteredAccounts.length)} 条`),
                 h('div',{className:'c2a-pagination-controls'},
                   h('label',null,'每页 ',h('select',{value:accountPageSize,'aria-label':'每页账号数',disabled:doing||pool.loading,onChange:e=>{setAccountPageSize(Number(e.target.value));changeAccountPage(1)}},...[10,20,50,100].map(size=>h('option',{key:size,value:size},`${size} 条`)))),
                   h(Btn,{onClick:()=>changeAccountPage(currentAccountPage-1),disabled:doing||pool.loading||currentAccountPage<=1},'上一页'),
@@ -1199,7 +1265,7 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
                   h('div',null,
                     h('span',{style:{background:'var(--accent-soft)',color:'var(--accent-ink)',padding:'2px 6px',borderRadius:'4px',fontWeight:'600',marginRight:'8px'}},'格式 3 带已生成 Token'),
                     h('code',{style:{background:'var(--input-bg)',padding:'2px 5px',borderRadius:'4px',fontFamily:'monospace'}},'邮箱----密码----2FA密钥----eyJhbGci...'),
-                    h('span',{style:{color:'var(--muted)',marginLeft:'8px'}},'（第四字段为有效 access_token 时优先直接复用入池，过期会自动重新登录）')
+                    h('span',{style:{color:'var(--muted)',marginLeft:'8px'}},'（默认复用有效的 Access Token，第五项可填 Refresh Token）')
                   ),
                   h('div',null,
                     h('span',{style:{background:'var(--surface-muted)',color:'var(--text-secondary)',padding:'2px 6px',borderRadius:'4px',fontWeight:'600',marginRight:'8px'}},'文本文件导入'),
@@ -1213,24 +1279,18 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
               ),
               h('textarea',{className:'c2a-textarea',value:credentialText,onChange:e=>{setCredentialText(e.target.value);setCredentialFeedback(null)},placeholder:'first@example.com----your-password----2fa-secret\nsecond@example.com----your-password----2fa-secret',rows:5,spellCheck:false,autoComplete:'off','aria-label':'一行一条账号凭据文本','data-dialog-focus':true}),
               h('div',{className:'c2a-formrow'},
+                h('label',null,h('input',{type:'checkbox','aria-label':'补全 Refresh Token','aria-describedby':'c2a-complete-hint',checked:completeRefreshToken,disabled:credentialBusy,onChange:e=>setCompleteRefreshToken(e.target.checked)}),'补全 Refresh Token'),
+                h('span',{className:'c2a-help',id:'c2a-complete-hint'},'仅对缺少刷新凭据的新账号重新授权，能否获取取决于上游。已入池账号会跳过。')
+              ),
+              h('div',{className:'c2a-formrow'},
                 h(Btn,{primary:true,onClick:importAndAuthenticate,disabled:credentialBusy||!credentialText.trim()},credentialBusy?'正在登录并换取 Token…':'导入并授权入池'),
                 h(Btn,{onClick:importCredentialLines,disabled:credentialBusy||!credentialText.trim()},'仅加密暂存'),
-                h(Btn,{onClick:()=>{setCredentialText('');setCredentialFeedback(null);setCredentialError('')}},'清空输入'),
+                h(Btn,{onClick:()=>{setCredentialText('');setCompleteRefreshToken(false);setCredentialFeedback(null);setCredentialError('')}},'清空输入'),
                 h(Btn,{onClick:()=>{void listCredentials();void listAccounts()},disabled:credentialBusy},'刷新列表')
               )
             ),
               credentialError?h('div',{className:'c2a-alert'},credentialError):null,
-              credentialFeedback?h('div',{className:'c2a-info'},
-                credentialFeedback.succeeded!==undefined?
-                  (
-                    credentialFeedback.total > 0 && credentialFeedback.succeeded === 0 && credentialFeedback.failed === 0 && ((credentialFeedback.poolSkipped||0) + (credentialFeedback.enrolled?.skipped||0) + (credentialFeedback.duplicates||0)) ?
-                      `全部账号（共 ${credentialFeedback.total} 个）均已在号池中（状态正常）或已重复，已自动跳过，无需重复导入。`:
-                      `完成：成功授权并入池 ${credentialFeedback.succeeded||0} 个账号（新增 ${credentialFeedback.enrolled?.added||0}，刷新 ${credentialFeedback.enrolled?.refreshed||0}${((credentialFeedback.poolSkipped||0)+(credentialFeedback.enrolled?.skipped||0)+(credentialFeedback.duplicates||0)) ? `，重复跳过 ${(credentialFeedback.poolSkipped||0)+(credentialFeedback.enrolled?.skipped||0)+(credentialFeedback.duplicates||0)}` : ''}）；失败 ${credentialFeedback.failed||0} 个。`
-                  ):
-                  `加密暂存 ${credentialFeedback.added||0} 条；重复跳过 ${credentialFeedback.skipped||0} 条；格式错误 ${credentialFeedback.invalid||0} 行。`,
-                Array.isArray(credentialFeedback.errors)&&credentialFeedback.errors.length?h('ul',null,...credentialFeedback.errors.map((x,i)=>h('li',{key:i},`第 ${x.line} 行：${x.reason}`))):null,
-                Array.isArray(credentialFeedback.failures)&&credentialFeedback.failures.length?h('ul',null,...credentialFeedback.failures.map((x,i)=>h('li',{key:i},`${x.email}：${x.error}`))):null
-              ):null
+              credentialResult(credentialFeedback)
           ):null,
           accountDialog==='pending'?h(Modal,{title:`待授权记录（${credentialItems.length}）`,id:'c2a-pending-dialog-title',onClose:closeAccountDialog,wide:true},
             h('p',{className:'c2a-help'},'此处显示本机加密暂存、尚未成功授权入池的账号，密码和 2FA 密钥不会回显。'),
@@ -1250,17 +1310,10 @@ function createChatGPT2APIDashboard(React, STYLES, options = {}) {
                   ))
                 ))))):h('p',{className:'c2a-help'},'没有待授权记录。成功授权的账号已进入「可用 Token 号池」。密码及第三字段不会在页面中回显。'),
               credentialError?h('div',{className:'c2a-alert'},credentialError):null,
-              credentialFeedback?h('div',{className:'c2a-info'},
-                credentialFeedback.succeeded!==undefined?
-                  (
-                    credentialFeedback.total > 0 && credentialFeedback.succeeded === 0 && credentialFeedback.failed === 0 && ((credentialFeedback.poolSkipped||0) + (credentialFeedback.enrolled?.skipped||0) + (credentialFeedback.duplicates||0)) ?
-                      `全部账号（共 ${credentialFeedback.total} 个）均已在号池中（状态正常）或已重复，已自动跳过，无需重复导入。`:
-                      `完成：成功授权并入池 ${credentialFeedback.succeeded||0} 个账号（新增 ${credentialFeedback.enrolled?.added||0}，刷新 ${credentialFeedback.enrolled?.refreshed||0}${((credentialFeedback.poolSkipped||0)+(credentialFeedback.enrolled?.skipped||0)+(credentialFeedback.duplicates||0)) ? `，重复跳过 ${(credentialFeedback.poolSkipped||0)+(credentialFeedback.enrolled?.skipped||0)+(credentialFeedback.duplicates||0)}` : ''}）；失败 ${credentialFeedback.failed||0} 个。`
-                  ):
-                  `加密暂存 ${credentialFeedback.added||0} 条；重复跳过 ${credentialFeedback.skipped||0} 条；格式错误 ${credentialFeedback.invalid||0} 行。`,
-                Array.isArray(credentialFeedback.errors)&&credentialFeedback.errors.length?h('ul',null,...credentialFeedback.errors.map((x,i)=>h('li',{key:i},`第 ${x.line} 行：${x.reason}`))):null,
-                Array.isArray(credentialFeedback.failures)&&credentialFeedback.failures.length?h('ul',null,...credentialFeedback.failures.map((x,i)=>h('li',{key:i},`${x.email}：${x.error}`))):null
-              ):null
+              credentialResult(credentialFeedback)
+          ):null,
+          accountDialog==='health'?h(Modal,{title:'账号健康详情',id:'c2a-health-dialog-title',onClose:closeAccountDialog,wide:true},
+            healthDetail(healthAccount)
           ):null,
           accountDialog==='proxy'?h(Modal,{title:'代理与额度',id:'c2a-proxy-dialog-title',onClose:closeAccountDialog},
             h('p',{className:'c2a-help'},'如果导入成功却显示额度 0，优先确认 chatgpt.com 能通过代理访问；仅登录成功不等于额度查询成功。请填写你本机实际使用的代理地址，常见端口有 7890、7897、10809（不是统一固定值）。'),
