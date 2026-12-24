@@ -1,4 +1,4 @@
-"""DSH-managed ASGI entrypoint: account recovery and saved image API defaults.
+"""Managed ASGI entrypoint: account recovery and saved image API defaults.
 
 This wraps the pinned upstream app without modifying upstream source files.
 Image defaults preserve explicit size and model. Public generation requests
@@ -22,7 +22,7 @@ from uuid import uuid4
 from main import app as upstream_app
 
 if os.environ.get("DSH_ACCOUNT_RECOVERY_WORKER"):
-    from dsh_account_recovery import install_account_recovery
+    from account_recovery import install_account_recovery
     from services.account_service import account_service
     from services.config import config
     from services.log_service import log_service

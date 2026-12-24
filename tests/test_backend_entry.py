@@ -1,4 +1,4 @@
-"""Standalone tests: python3 -m unittest discover -s tests -p 'test_dsh_backend_entry.py'."""
+"""Standalone tests: python3 -m unittest discover -s tests -p 'test_backend_entry.py'."""
 import asyncio
 import base64
 import importlib.util
@@ -31,8 +31,8 @@ async def upstream_app(scope, receive, send):
 
 fake_main.app = upstream_app
 sys.modules["main"] = fake_main
-file_path = Path(__file__).resolve().parents[1] / "scripts" / "dsh_backend_entry.py"
-spec = importlib.util.spec_from_file_location("dsh_backend_entry", file_path)
+file_path = Path(__file__).resolve().parents[1] / "scripts" / "backend_entry.py"
+spec = importlib.util.spec_from_file_location("backend_entry", file_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
