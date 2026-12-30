@@ -64,6 +64,20 @@ test('deduplicate case-insensitive emails in same batch and across imports',t=>{
   a=vault.importText(SAMPLE);assert.equal(a.added,0);assert.equal(a.skipped,2);
   assert.equal(vault.list().count,2);
 });
+test('failed credential reimports preserve old token history while selecting the new credential row',t=>{
+  const vault=new CredentialVault({root:sandbox(t),secret:INTERNAL});
+  vault.importText('history@example.invalid----old-pass----OLDTOTP----old-access----old-refresh');
+  const id=vault.list().items[0].id;
+  vault.updateStatus(id,{state:'auth_failed',lastError:'expired token'});
+  vault.importText('history@example.invalid----new-pass----NEWTOTP----new-access',{replaceExistingPending:true});
+  const record=vault.get(id);
+  assert.equal(record.password,'new-pass');
+  assert.equal(record.accessToken,'new-access');
+  assert.equal(record.refreshToken,undefined);
+  assert.equal(record.credentialMode,undefined);
+  assert.equal(record.credentialHistory.at(-1).accessToken,'old-access');
+  assert.equal(record.credentialHistory.at(-1).refreshToken,'old-refresh');
+});
 test('on-disk storage is encrypted and browser list never exposes password or third field',t=>{
   const root=sandbox(t),vault=new CredentialVault({root,secret:INTERNAL});
   vault.importText(SAMPLE);const f=fs.readFileSync(path.join(root,'pending-credentials.enc.json'),'utf8');

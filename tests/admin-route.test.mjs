@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {createHmac} from 'node:crypto';
 import {createAdminHandler,createAdminRoute,ADMIN_ROUTE,UserKeyStore} from '../lib/admin-route.js';
 import {TaskHistory} from '../lib/task-history.js';
 import {CredentialVault} from '../lib/credential-vault.js';
@@ -463,7 +464,8 @@ test('zero-quota proxy controls do not expose other settings or credentials',asy
   assert.equal(refresh.total,1);
   assert.deepEqual(observed.find(x=>x.route==='/api/accounts/refresh').dataIn,{access_tokens:[]});
   const progress=await handler.execute({path:'/api/accounts/refresh/progress/'+refresh.progress_id});
-  assert.deepEqual(progress,{done:true,total:1,processed:1,total_quota:27,errorCount:1,refreshed:1});
+  assert.deepEqual(progress,{done:true,total:1,processed:1,total_quota:27,errorCount:1,refreshed:1,
+    failures:[{account_ref:createHmac('sha256',SECRET).update(TOKEN).digest('hex'),reason_code:'failed',state:'recovery_failed',retry_at:null}]});
   assert.doesNotMatch(JSON.stringify(progress),/upstream_access_token|supersecret/);
   for(const invalid of ['file:///tmp/evil','http://name:pass@127.0.0.1:7897','http://127.0.0.1:7897/path','http://127.0.0.1:7897?x=1']){
     await assert.rejects(()=>handler.execute({path:'/local/proxy',method:'POST',body:{url:invalid}}));
@@ -501,6 +503,26 @@ test('account recovery controls reject invalid settings before calling upstream'
     await assert.rejects(()=>handler.execute({path:'/local/account-recovery',method:'POST',body}),error=>error.status===400);
   }
   await assert.rejects(()=>handler.execute({path:'/local/account-recovery',method:'DELETE'}),error=>error.status===405);
+});
+
+test('account recovery recycle-bin bridge only accepts opaque record IDs',async()=>{
+  const recordId='11111111-1111-4111-8111-111111111111';
+  const calls=[];
+  const handler=createAdminHandler({baseUrl:'http://127.0.0.1:38650',secret:SECRET,fetcher:async(url,opts)=>{
+    const route=new URL(url).pathname;calls.push({route,method:opts.method,body:opts.body?JSON.parse(opts.body):undefined});
+    if(route==='/api/accounts/recycle-bin')return Response.json({items:[{id:recordId,account_ref:'deadbeef'}],policyVersion:2});
+    if(route==='/api/accounts/recycle-bin/restore')return Response.json({restored:1,missing:[]});
+    if(route==='/api/accounts/lifecycle-events')return Response.json({items:[],policyVersion:2});
+    return Response.json({});
+  }});
+  assert.deepEqual(await handler.execute({path:'/local/account-recovery/recycle-bin'}),{items:[{id:recordId,account_ref:'deadbeef'}],policyVersion:2});
+  assert.deepEqual(await handler.execute({path:'/local/account-recovery/recycle-bin',method:'POST',body:{recordIds:[recordId]}}),{restored:1,missing:[]});
+  assert.deepEqual(await handler.execute({path:'/local/account-recovery/lifecycle-events'}),{items:[],policyVersion:2});
+  assert.deepEqual(calls.map(item=>item.route),['/api/accounts/recycle-bin','/api/accounts/recycle-bin/restore','/api/accounts/lifecycle-events']);
+  assert.deepEqual(calls[1].body,{record_ids:[recordId]});
+  for(const value of [['raw-token'],['bad'],[recordId,'not-a-uuid']]){
+    await assert.rejects(()=>handler.execute({path:'/local/account-recovery/recycle-bin',method:'POST',body:{recordIds:value}}),error=>error.status===400);
+  }
 });
 
 test('proxy URLs with credentials are not returned to the browser',async()=>{
@@ -719,12 +741,47 @@ test('optional refresh completion skips existing accounts and reports only succe
   assert.equal(allSkipped.result.processed,2);assert.equal(allSkipped.result.poolSkipped,2);
   const text=[...skip,line('new'),line('none'),line('supplied')+'----private-supplied-grant',line('new')].join('\n');
   const done=await submit({text,completeRefreshToken:true},'mixed-import');
-  assert.deepEqual(seen,['private-default','','','private-supplied']);
+  assert.deepEqual(seen,['private-default','private-new','private-none','','private-supplied']);
   assert.deepEqual(saved,['','private-issued','','private-supplied-grant']);
   assert.deepEqual(vault.list().items.map(x=>x.email),['existing@example.test']);
   const r=done.result;
   assert.deepEqual([r.total,r.processed,r.succeeded,r.refreshTokenReceived,r.poolSkipped,r.duplicates],[5,5,3,2,2,1]);
   assert.doesNotMatch(JSON.stringify(done),/private-|access_token|refresh_token/);
+});
+
+test('refresh completion failure does not block a valid AccessToken import',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-grant-best-effort-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET}),seen=[],posted=[];
+  const {handler,taskHistory}=historyFixture(t,{vault,
+    authenticator:async({accounts:[account],forceCredentialLogin})=>{
+      seen.push({token:account.access_token,forceCredentialLogin});
+      if(account.access_token)return {results:[{id:account.id,email:account.email,ok:true,access_token:account.access_token,refresh_token:''}]};
+      return {results:[{id:account.id,email:account.email,ok:false,error:'password_verify_failed_400'}]};
+    },
+    fetcher:async(url,opts)=>{
+      if(opts.method==='GET')return Response.json({items:[]});
+      posted.push(JSON.parse(opts.body));
+      return Response.json({added:1,skipped:0,refreshed:0,errors:[]});
+    }
+  });
+  const {task}=await submitHistory(handler,'authorize',{
+    text:'best-effort@example.test----private-password----ABCDEFGHIJKLMNOP----private-valid-access-token',
+    completeRefreshToken:true
+  },'grant-best-effort');
+  await taskHistory.waitForIdle();
+  const completed=taskHistory.get(task.id);
+  assert.equal(completed.status,'succeeded');
+  assert.equal(completed.result.succeeded,1);
+  assert.equal(completed.result.failed,0);
+  assert.equal(completed.result.refreshTokenReceived,0);
+  assert.equal(completed.result.refreshTokenFailed,1);
+  assert.deepEqual(seen,[
+    {token:'private-valid-access-token',forceCredentialLogin:false},
+    {token:'',forceCredentialLogin:true}
+  ]);
+  assert.equal(posted.length,1);
+  assert.equal(posted[0].accounts[0].access_token,'private-valid-access-token');
+  assert.equal(vault.list().count,0);
 });
 
 test('completion stops before staging if the pool cannot be checked and hides upstream details',async t=>{
@@ -751,6 +808,112 @@ test('retry preserves completion choice and rechecks pool membership before auth
   assert.equal(retry.params.completeRefreshToken,true);
   assert.equal(taskHistory.get(retry.id).result.poolSkipped,1);
   assert.equal(vault.list().count,1);
+});
+
+test('authorization retry clears a failed access token and reuses staged credentials',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-auth-token-retry-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET});
+  const seenTokens=[];
+  const {handler,taskHistory}=historyFixture(t,{vault,
+    authenticator:async({accounts:[account]})=>{
+      seenTokens.push(account.access_token);
+      if(account.access_token){
+        return {results:[{id:account.id,email:account.email,ok:false,error:'password_verify_failed_400'}]};
+      }
+      return {results:[{id:account.id,email:account.email,ok:true,access_token:'private-fresh-token'}]};
+    },
+    fetcher:async()=>Response.json({added:1,skipped:0,refreshed:0,errors:[]})
+  });
+  const {task}=await submitHistory(handler,'authorize',{
+    text:'retry@example.test----private-password----ABCDEFGHIJKLMNOP----private-expired-access-token'
+  },'auth-token-retry-first');
+  await taskHistory.waitForIdle();
+  const failed=taskHistory.get(task.id);
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.result.failed,1);
+  assert.equal(vault.list().count,1,'failed credentials remain encrypted for an explicit retry');
+  assert.deepEqual(seenTokens,['private-expired-access-token']);
+  assert.doesNotMatch(JSON.stringify(failed),/private-expired-access-token|private-password|ABCDEFGHIJKLMNOP/);
+
+  const {task:retry}=await handler.execute({path:'/local/tasks/'+task.id+'/retry',method:'POST',body:{requestId:'auth-token-retry-second'}});
+  await taskHistory.waitForIdle();
+  const retried=taskHistory.get(retry.id);
+  assert.equal(retried.status,'succeeded');
+  assert.equal(retried.result.succeeded,1);
+  assert.deepEqual(seenTokens,['private-expired-access-token','']);
+  assert.equal(vault.list().count,0,'successful retry removes the staged record');
+});
+
+test('authorization automatically falls back to credentials when enrollment rejects the token',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-auth-auto-fallback-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET}),seenTokens=[];let enrollments=0;
+  const {handler,taskHistory}=historyFixture(t,{vault,
+    authenticator:async({accounts:[account]})=>{
+      seenTokens.push(account.access_token);
+      return {results:[{id:account.id,email:account.email,ok:true,access_token:account.access_token||'private-fresh-token'}]};
+    },
+    fetcher:async()=>Response.json(++enrollments===1?{added:0,errors:[{error:'invalid_token'}]}:{added:1,skipped:0,refreshed:0,errors:[]})
+  });
+  const {task}=await submitHistory(handler,'authorize',{
+    text:'fallback@example.test----private-password----ABCDEFGHIJKLMNOP----private-expired-access-token'
+  },'auth-auto-fallback');
+  await taskHistory.waitForIdle();
+  const completed=taskHistory.get(task.id);
+  assert.equal(completed.status,'succeeded');
+  assert.deepEqual(seenTokens,['private-expired-access-token','']);
+  assert.equal(enrollments,2);
+  assert.equal(vault.list().count,0);
+});
+
+test('authorization falls back when enrollment returns an HTTP credential rejection',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-auth-http-fallback-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET}),seenTokens=[];let enrollments=0;
+  const {handler,taskHistory}=historyFixture(t,{vault,
+    authenticator:async({accounts:[account]})=>{
+      seenTokens.push(account.access_token);
+      return {results:[{id:account.id,email:account.email,ok:true,access_token:account.access_token||'private-http-fresh'}]};
+    },
+    fetcher:async()=>++enrollments===1?new Response('unauthorized access token',{status:401}):Response.json({added:1,skipped:0,refreshed:0,errors:[]})
+  });
+  const {task}=await submitHistory(handler,'authorize',{
+    text:'http-fallback@example.test----private-password----ABCDEFGHIJKLMNOP----private-expired-access-token'
+  },'auth-http-fallback');
+  await taskHistory.waitForIdle();
+  const completed=taskHistory.get(task.id);
+  assert.equal(completed.status,'succeeded');
+  assert.deepEqual(seenTokens,['private-expired-access-token','']);
+  assert.equal(enrollments,2);
+  assert.equal(vault.list().count,0);
+});
+
+test('reimporting a failed account without AccessToken preserves the staged token and prefers credentials',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'c2a-auth-reimport-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const vault=new CredentialVault({root,secret:SECRET});
+  const seenTokens=[];
+  const {handler,taskHistory}=historyFixture(t,{vault,
+    authenticator:async({accounts:[account]})=>{
+      seenTokens.push(account.access_token);
+      if(account.access_token)return {results:[{id:account.id,email:account.email,ok:false,error:'password_verify_failed_400'}]};
+      return {results:[{id:account.id,email:account.email,ok:true,access_token:'private-reimported-token'}]};
+    },
+    fetcher:async()=>Response.json({added:1,skipped:0,refreshed:0,errors:[]})
+  });
+  const first=await submitHistory(handler,'authorize',{
+    text:'reimport@example.test----private-password----ABCDEFGHIJKLMNOP----private-expired-access-token'
+  },'auth-reimport-with-token');
+  await taskHistory.waitForIdle();
+  assert.equal(taskHistory.get(first.task.id).status,'failed');
+  assert.equal(vault.list().count,1);
+  const original=vault.getAll()[0];
+  assert.equal(original.accessToken,'private-expired-access-token');
+
+  const second=await submitHistory(handler,'authorize',{
+    text:'reimport@example.test----private-password----ABCDEFGHIJKLMNOP'
+  },'auth-reimport-without-token');
+  await taskHistory.waitForIdle();
+  assert.equal(taskHistory.get(second.task.id).status,'succeeded');
+  assert.deepEqual(seenTokens,['private-expired-access-token','']);
+  assert.equal(vault.list().count,0,'the successful password retry removes the staged record');
 });
 
 test('failed enrollment preserves encrypted credentials for an explicit retry',async t=>{

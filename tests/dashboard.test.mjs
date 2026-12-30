@@ -685,15 +685,15 @@ test('account status colors cover Chinese and English values and filters follow 
     assert.equal(ui.text(chip),status,'the original status text remains visible');
     assert.ok(chip.props.className.split(/\s+/).includes(kind),`unexpected color for ${status}`);
   });
-  const select=ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='账号状态');
+  const select=ui.find(tree,node=>node.type==='select'&&node.props['aria-label']==='运行状态');
   assert.ok(select);
   const options=ui.flatten(select).filter(node=>node?.type==='option').map(node=>node.props.value);
   assert.deepEqual([...options].sort(),['',...new Set(statuses.map(([status])=>status.trim().toLowerCase()))].sort());
-  setTaskField(ui,'账号状态','normal');
+  setTaskField(ui,'运行状态','normal');
   assert.equal(ui.flatten(ui.render()).find(node=>node?.type==='tbody').children.length,2,'case and surrounding spaces do not split a status');
-  setTaskField(ui,'账号状态','待检查');
+  setTaskField(ui,'运行状态','待检查');
   replaceItems(items.filter(item=>item.status!=='待检查'));clickButton(ui,'刷新账号列表');await flushPanel();
-  const empty=ui.render(),selected=ui.find(empty,node=>node.type==='select'&&node.props['aria-label']==='账号状态');
+  const empty=ui.render(),selected=ui.find(empty,node=>node.type==='select'&&node.props['aria-label']==='运行状态');
   assert.equal(selected.props.value,'待检查');
   assert.ok(ui.find(selected,node=>node.type==='option'&&node.props.value==='待检查'),'refreshing keeps the active filter available');
   assert.match(ui.text(empty),/没有符合当前状态的账号。/);
@@ -704,14 +704,14 @@ test('account status filtering precedes pagination and reconciles selection, del
   const items=Array.from({length:35},(_,i)=>({ref:String(i+1).padStart(64,'0'),email:`account${i+1}@example.test`,type:'free',status:i<13?'normal':'limited',quota:10}));
   replaceItems(items);clickButton(ui,'刷新账号列表');await flushPanel();
   clickButton(ui,'4');setCheckbox(ui,'选择账号 account35@example.test');
-  let tree=setTaskField(ui,'账号状态','normal');
+  let tree=setTaskField(ui,'运行状态','normal');
   assert.match(ui.text(tree),/1–10 条/);
   assert.match(ui.text(tree),/account1@example.test/);
   assert.doesNotMatch(ui.text(tree),/account35@example.test/);
   assert.equal(findButton(ui,'上一页').props.disabled,true);
   setCheckbox(ui,'选择本页全部账号');
   assert.ok(findButton(ui,'批量删除（11）'),'selection from another filter is retained');
-  tree=setTaskField(ui,'账号状态','limited');
+  tree=setTaskField(ui,'运行状态','limited');
   const pagination=ui.find(tree,node=>node.props.className==='c2a-pagination');
   assert.match(ui.text(pagination),/22/);
   assert.match(ui.text(pagination),/35/);
@@ -746,7 +746,7 @@ test('account status filtering precedes pagination and reconciles selection, del
   assert.match(ui.text(tree),/0–0 条/);
   assert.equal(findButton(ui,'上一页').props.disabled,true);
   assert.equal(findButton(ui,'下一页').props.disabled,true);
-  tree=setTaskField(ui,'账号状态','');
+  tree=setTaskField(ui,'运行状态','');
   assert.match(ui.text(tree),/共 33 个账号 · 1–10 条/);
   assert.match(ui.text(tree),/account1@example.test/);
 });
@@ -757,7 +757,7 @@ test('refresh status combines with account status before paging and reconciles a
     status:i?'normal':'limited',refresh_token_status:i<13?'missing':i===13?'present':'invalid'}));
   replaceItems(items);clickButton(ui,'刷新账号列表');await flushPanel();
   assert.match(ui.text(setTaskField(ui,'Refresh Token 状态','missing')),/共 13 个账号（全部 15 个）/);
-  assert.match(ui.text(setTaskField(ui,'账号状态','normal')),/共 12 个账号（全部 15 个）/);
+  assert.match(ui.text(setTaskField(ui,'运行状态','normal')),/共 12 个账号（全部 15 个）/);
   assert.match(ui.text(clickButton(ui,'下一页')),/11–12 条/);
   replaceItems(items.slice(10));clickButton(ui,'刷新账号列表');await flushPanel();
   assert.match(ui.text(ui.render()),/共 3 个账号（全部 5 个） · 1–3 条/);
@@ -778,11 +778,11 @@ test('health filter and details show classified recovery state without token fie
       health:{reason:'ok',manual:false,history:[{at:'2026-12-24T01:00:00.000Z',result:'success',background:true}],expiresAt:'2026-12-30T01:00:00.000Z',nextRenewalAt:'2026-12-27T01:00:00.000Z'}}
   ];
   replaceItems(items);clickButton(ui,'刷新账号列表');await flushPanel();
-  let tree=setTaskField(ui,'账号健康状态','manual');
+  let tree=setTaskField(ui,'检查诊断','manual');
   assert.match(ui.text(tree),/共 1 个账号/);assert.match(ui.text(tree),/manual@example.test/);
-  const healthButton=findButton(ui,'健康',tree);healthButton.props.onClick();tree=ui.render();
+  const healthButton=findButton(ui,'诊断详情',tree);healthButton.props.onClick();tree=ui.render();
   assert.ok(dialog(ui,tree));assert.match(ui.text(dialog(ui,tree)),/密码错误/);assert.match(ui.text(dialog(ui,tree)),/暂无续期记录/);
-  clickButton(ui,'关闭');tree=setTaskField(ui,'账号健康状态','healthy');
+  clickButton(ui,'关闭');tree=setTaskField(ui,'检查诊断','healthy');
   assert.match(ui.text(tree),/healthy@example.test/);assert.doesNotMatch(ui.text(tree),/manual@example.test/);
   assert.doesNotMatch(ui.text(tree),/private-access|private-refresh/);
 });
@@ -833,7 +833,7 @@ test('selected account actions submit only the cross-page and cross-filter selec
     clickButton(ui,'刷新账号列表');await flushPanel();
     setCheckbox(ui,'选择账号 account1@example.test');
     clickButton(ui,'下一页');setCheckbox(ui,'选择账号 account11@example.test');
-    setTaskField(ui,'账号状态','disabled');setCheckbox(ui,'选择账号 account12@example.test');
+    setTaskField(ui,'运行状态','disabled');setCheckbox(ui,'选择账号 account12@example.test');
     const action=findButton(ui,label+'（3）');
     const first=action.props.onClick(),second=action.props.onClick();
     assert.equal(findButton(ui,label+'（3）').props.disabled,true);

@@ -106,6 +106,26 @@ class Service:
             raise RuntimeError("token invalidated: do-not-expose-this-secret")
         return self.update_account(token, {"status": "正常", "quota": 12})
 
+    def remove_invalid_token(self, token, event, quiet=False):
+        # Deliberately destructive fake. The managed wrapper must intercept it.
+        return bool(self.delete_accounts([token])["removed"])
+
+    def delete_accounts(self, tokens):
+        removed = 0
+        for token in set(tokens or []):
+            if self.accounts.pop(token, None) is not None:
+                removed += 1
+        return {"removed": removed, "items": self.list_accounts()}
+
+    def add_account_items(self, items):
+        added = 0
+        for item in items:
+            token = item.get("access_token")
+            if token and token not in self.accounts:
+                self.accounts[token] = dict(item)
+                added += 1
+        return {"added": added, "skipped": len(items) - added, "items": self.list_accounts()}
+
     def update_relogin_progress(self, progress_id, token, status, error=None):
         with self.progress_lock:
             self.progress.append((progress_id, status, error))
@@ -139,7 +159,9 @@ def worker_result(**values):
 
 class AccountRecoveryTest(unittest.TestCase):
     def setUp(self):
-        self.config = Config(proxy="preserved-private-proxy")
+        # Recovery is enabled explicitly for tests that exercise the recovery
+        # worker. The production migration keeps this setting off by default.
+        self.config = Config(proxy="preserved-private-proxy", auto_relogin_after_refresh=True)
         self.logs = []
         self.logger = types.SimpleNamespace(add=lambda *args: self.logs.append(args))
         self.clock = patch.object(module, "utcnow", return_value=NOW)
@@ -283,11 +305,12 @@ class AccountRecoveryTest(unittest.TestCase):
                 self.assertIsNone(service.get_account("new")["last_credential_recovery_error"])
 
     def test_migrates_retention_once_without_resetting_later_preferences(self):
+        self.config = Config(proxy="preserved-private-proxy")
         service = Service([account()])
         self.install(service)
         self.assertFalse(self.config.data["auto_remove_invalid_accounts"])
         self.assertFalse(self.config.data["auto_remove_rate_limited_accounts"])
-        self.assertTrue(self.config.auto_relogin_after_refresh)
+        self.assertFalse(self.config.auto_relogin_after_refresh)
         self.assertEqual(self.config.data["proxy"], "preserved-private-proxy")
         self.config.update({"auto_relogin_after_refresh": False})
         self.install(Service(service.list_accounts()))
@@ -514,6 +537,56 @@ class AccountRecoveryTest(unittest.TestCase):
         self.assertEqual(service.get_account("c")["status"], "禁用")
         self.assertEqual(sorted(r["status"] for r in service.progress_states["disabled-queued"]["results"]),
                          sorted(["成功", "成功", "跳过"]))
+
+    def test_invalid_token_path_never_deletes_even_if_legacy_flag_is_reenabled(self):
+        service = Service([account()])
+        recovery = self.install(service)
+        self.config.data["auto_remove_invalid_accounts"] = True
+        self.config.data["auto_remove_rate_limited_accounts"] = True
+        self.assertFalse(service.remove_invalid_token("old", "text_stream"))
+        saved = service.get_account("old")
+        self.assertIsNotNone(saved)
+        self.assertEqual(saved["status"], "异常")
+        self.assertEqual(saved["lifecycle_state"], "credential_invalid_pending")
+        self.assertEqual(recovery.list_events() if recovery.event_path else [], [])
+
+    def test_manual_refresh_cannot_disable_safe_defer_argument(self):
+        service = Service([account()])
+        seen = []
+
+        def fetch(token, event, defer_invalid_removal):
+            seen.append(defer_invalid_removal)
+            raise RuntimeError("oauth_refresh_http_401: invalid_grant")
+
+        service.fetch_remote_info = fetch
+        self.install(service)
+        with self.assertRaises(RuntimeError):
+            service.fetch_remote_info("old", "manual_refresh", False)
+        self.assertEqual(seen, [True])
+        self.assertIsNotNone(service.get_account("old"))
+        self.assertEqual(service.get_account("old")["lifecycle_state"], "credential_invalid_pending")
+
+    def test_explicit_delete_is_recoverable_from_recycle_bin(self):
+        import tempfile
+
+        service = Service([account()])
+        recovery = self.install(service)
+        with tempfile.TemporaryDirectory() as directory:
+            recovery.recycle_path = Path(directory) / "recycle.json"
+            recovery.event_path = Path(directory) / "events.jsonl"
+            result = service.delete_accounts(["old"], reason="user_delete", event="manual_delete")
+            self.assertEqual(result["removed"], 1)
+            records = recovery.list_recycle_bin()
+            self.assertEqual(len(records), 1)
+            self.assertEqual(service.restore_account_recycle_bin([records[0]["id"]]), {"restored": 1, "missing": []})
+            self.assertIsNotNone(service.get_account("old"))
+
+    def test_failure_kind_has_explicit_credential_and_transport_classes(self):
+        self.assertEqual(module.failure_kind("oauth_refresh_http_401: invalid_grant"), "credential_invalid")
+        self.assertEqual(module.failure_kind("HTTP 429 retry-after: 60"), "rate_limit")
+        self.assertEqual(module.failure_kind("HTTP 503 upstream unavailable"), "upstream")
+        self.assertEqual(module.failure_kind("TLS handshake timeout"), "network")
+        self.assertEqual(module.failure_kind("account deleted or deactivated"), "account_deactivated")
 
     def test_manual_login_waits_for_automatic_slots_without_blocking_identity_lock(self):
         service = Service([account(t) for t in ("a", "b", "c")])
