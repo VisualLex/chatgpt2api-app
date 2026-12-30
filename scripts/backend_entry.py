@@ -27,7 +27,58 @@ if os.environ.get("DSH_ACCOUNT_RECOVERY_WORKER"):
     from services.config import config
     from services.log_service import log_service
 
-    install_account_recovery(account_service, config, log_service, os.environ["DSH_ACCOUNT_RECOVERY_WORKER"])
+    account_recovery = install_account_recovery(
+        account_service, config, log_service, os.environ["DSH_ACCOUNT_RECOVERY_WORKER"]
+    )
+    # Keep recovery operations behind the same admin guard as the upstream
+    # account API. The local bridge uses opaque record IDs and never receives
+    # the saved account payload from the recycle bin.
+    try:
+        from fastapi import Header, HTTPException, Request
+        from api.support import require_admin
+
+        async def get_account_recycle_bin(authorization: str | None = Header(default=None)):
+            require_admin(authorization)
+            return {"items": account_recovery.list_recycle_bin(), "policyVersion": account_recovery.policy_version}
+
+        async def get_account_lifecycle_events(authorization: str | None = Header(default=None)):
+            require_admin(authorization)
+            return {"items": account_recovery.list_events(), "policyVersion": account_recovery.policy_version}
+
+        async def restore_account_recycle_bin(request: Request, authorization: str | None = Header(default=None)):
+            require_admin(authorization)
+            try:
+                body = await request.json()
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail={"error": "恢复请求格式无效"}) from exc
+            ids = body.get("record_ids") if isinstance(body, dict) else None
+            if (not isinstance(ids, list) or not ids or len(ids) > 100
+                    or any(not isinstance(item, str) or not re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", item,
+                        re.IGNORECASE
+                    ) for item in ids)):
+                raise HTTPException(status_code=400, detail={"error": "record_ids 必须是 1–100 个记录 ID"})
+            return account_recovery.restore_accounts(ids)
+
+        if hasattr(upstream_app, "add_api_route"):
+            def add_before_web_fallback(path, endpoint, methods):
+                upstream_app.add_api_route(path, endpoint, methods=methods)
+                # The pinned app registers a catch-all web route first. Dynamic
+                # routes must be moved ahead of it or they would always return
+                # the fallback 404 page.
+                for route in reversed(getattr(upstream_app.router, "routes", [])):
+                    if getattr(route, "path", None) == path and getattr(route, "endpoint", None) is endpoint:
+                        upstream_app.router.routes.remove(route)
+                        upstream_app.router.routes.insert(0, route)
+                        break
+
+            add_before_web_fallback("/api/accounts/recycle-bin", get_account_recycle_bin, ["GET"])
+            add_before_web_fallback("/api/accounts/recycle-bin/restore", restore_account_recycle_bin, ["POST"])
+            add_before_web_fallback("/api/accounts/lifecycle-events", get_account_lifecycle_events, ["GET"])
+    except Exception:
+        # A minimal test fixture may not ship FastAPI or the upstream router.
+        # Account retention still remains active because it is installed above.
+        pass
 
 PRESET_SIZES = {
     "1:1": {"1k": "1024x1024", "2k": "2048x2048", "4k": "4096x4096"},

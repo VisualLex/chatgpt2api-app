@@ -361,6 +361,7 @@ def main():
     custom_proxy = ""
     api_url = ""
     auth_key = ""
+    force_password_login = False
     is_json = False
 
     try:
@@ -370,6 +371,7 @@ def main():
             custom_proxy = str(data.get("proxy") or "").strip()
             api_url = str(data.get("api_url") or "").strip()
             auth_key = str(data.get("auth_key") or "").strip()
+            force_password_login = bool(data.get("force_password_login"))
             raw_accs = data.get("accounts")
             if isinstance(raw_accs, list):
                 for item in raw_accs:
@@ -424,7 +426,7 @@ def main():
         given_refresh = str(acc.get("refresh_token") or "").strip()
 
         valid_cached = False
-        if given_token:
+        if given_token and not force_password_login:
             payload = parse_jwt_payload(given_token)
             exp = payload.get("exp")
             if exp and isinstance(exp, (int, float)) and exp > time.time() + 60:
